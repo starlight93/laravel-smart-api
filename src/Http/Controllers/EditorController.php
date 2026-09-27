@@ -1246,6 +1246,7 @@ class EditorController extends Controller
                 '--force' => true,
             ]);
             $this->createModels( $req, $table );
+            $this->ensureRefIndexes( $table );
             Cache::forget( 'migration-list' );
         }catch(Exception $e){
             return response()->json(["error"=>$e->getMessage()], 422);
@@ -1790,5 +1791,32 @@ class EditorController extends Controller
     public function getGeneratedSchema(){
         $schema = Cache::get('generated-models-schema');
         return view("editor::db-visualizator", compact('schema'));
+    }
+
+    // Auto-index kolom child yang merefer parent (comment fk/src + FK fisik single-column), hanya jika belum ter-index.
+    private function ensureRefIndexes( $table )
+    {
+        $model = Ed::getBasic( $table );
+        $realTable = $model ? $model->getTable() : $table;
+        if( !Schema::hasTable( $realTable ) ) return; // view / trigger migration
+        try{
+            $cols = collect( Schema::getColumns( $realTable ) )
+                ->filter( function( $c ){
+                    $m = json_decode( $c['comment'] ?? '' );
+                    return is_object( $m ) && ( ( isset( $m->fk ) && $m->fk != "false" ) || !empty( $m->src ) );
+                })
+                ->pluck( 'name' )
+                ->merge( collect( Schema::getForeignKeys( $realTable ) )->pluck( 'columns' )->filter( fn( $c ) => count( $c ) === 1 )->flatten() )
+                ->unique()
+                // ponytail: hasIndex exact-match; composite (x_id, y) tidak terdeteksi -> bisa dobel index
+                ->reject( fn( $n ) => Schema::hasIndex( $realTable, [ $n ] ) )
+                ->values();
+            if( $cols->isEmpty() ) return;
+            Schema::table( $realTable, function( Blueprint $t ) use( $cols ){
+                foreach( $cols as $n ) $t->index( $n );
+            });
+        }catch( \Throwable $e ){
+            report( $e ); // gagal index jangan gagalkan migrate
+        }
     }
 }
