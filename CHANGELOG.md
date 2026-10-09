@@ -7,6 +7,10 @@ dan versioning mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 
 ## [Unreleased]
 
+### Removed
+- Dukungan framework non-Laravel beserta handler, CORS middleware, `StorageLinkCommand`, test stub, `config/mail.php` dan helper deteksinya. Package kini khusus Laravel.
+- Kode mati: `ApiNativeController`, `Interfaces/roles`, `Console/Migrations/MigrationCreator`, `superModel.stub`, `config/cors.php`.
+
 ### Added
 - Auth driver switchable lewat `.env`: `API_AUTH_DRIVER=jwt|sanctum|passport`. Package tidak lagi
   wajib memakai JWT bawaan; `sanctum`/`passport` memakai guard, provider, dan model User aplikasi host.
@@ -35,7 +39,7 @@ dan versioning mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `UserController@login` memakai `Api::issueToken()`, `@logout` memakai `Api::revokeToken()`,
   `expires_in_mins` memakai `Api::tokenTtlMinutes()` (sebelumnya hardcode `config('jwt.ttl')`).
   `@user`, `@changePassword`, `@unlockScreen` memakai `Api::guard()->user()`.
-- `Tymon\JWTAuth\Providers\LaravelServiceProvider` / `LumenServiceProvider` hanya diregistrasi saat
+- `Tymon\JWTAuth\Providers\LaravelServiceProvider` hanya diregistrasi saat
   driver `jwt`. `laravel/sanctum` dan `laravel/passport` ditambahkan sebagai `suggest`.
 - `project:start` tidak menimpa `API_AUTH_DRIVER` yang sudah ada di `.env` kecuali `--auth=` diberikan,
   dan `jwt:secret` hanya jalan saat driver `jwt` + `JWT_SECRET` kosong (sebelumnya dipanggil dua kali
@@ -93,7 +97,7 @@ Rilis kompatibilitas Laravel 11/12/13. Breaking: dukungan Laravel <= 10 dihentik
 ## [1.x] - sebelum 2025-11
 
 Riwayat sebelum penomoran versi; lihat `git log`. Ringkas:
-- Editor online (Monaco) + generator REST API untuk Laravel/Lumen.
+- Editor online (Monaco) + generator REST API untuk Laravel.
 - Generator model, migration, test; backup; scheduler dari tabel `default_schedules`.
 - Auth JWT (`tymon/jwt-auth`) + Socialite, log viewer, API docs di `/docs`.
 

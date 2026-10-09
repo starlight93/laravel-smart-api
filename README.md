@@ -1,6 +1,6 @@
-# Laravel/Lumen Online Editor & Rest API Generator
+# Laravel Online Editor & Rest API Generator
 ## Online Editor
-Fitur editing project laravel atau lumen secara online dengan protocol HTTP(s) dengan editor online: https://ngopi.netlify.app
+Fitur editing project laravel secara online dengan protocol HTTP(s) dengan editor online: https://ngopi.netlify.app
 
 
 ## Background
@@ -41,10 +41,10 @@ Fitur:
 
 ## Kompatibilitas
 
-| Package | Laravel | Lumen | PHP |
-| --- | --- | --- | --- |
-| `^2.0` | 11.x, 12.x, 13.x | 11.x | >= 8.2 |
-| `^1.0` | <= 10.x | <= 10.x | >= 7.4 |
+| Package | Laravel | PHP |
+| --- | --- | --- |
+| `^2.0` | 11.x, 12.x, 13.x | >= 8.2 |
+| `^1.0` | <= 10.x | >= 7.4 |
 
 Mulai `2.0` package memakai `EditorFunc::schemaManager()` sebagai pengganti
 `DB::getDoctrineSchemaManager()` yang dihapus Laravel 11. Lihat [CHANGELOG.md](CHANGELOG.md).
@@ -65,12 +65,6 @@ Mulai `2.0` package memakai `EditorFunc::schemaManager()` sebagai pengganti
        Starlight93\LaravelSmartApi\ApiServiceProvider::class,
    ];
 ```
-
-- Lumen: buka file bootstrap/app.php tambahkan baris berikut:
-```php
-   $app->register(Starlight93\LaravelSmartApi\ApiServiceProvider::class);
-```
-   Untuk lumen tak perlu mengaktifkan withFacades() dan withEloquent() karena akan auto dinyalakan oleh provider generator
 
  - Generate secret JWT (hanya bila `API_AUTH_DRIVER=jwt`, yaitu default):
 ```sh

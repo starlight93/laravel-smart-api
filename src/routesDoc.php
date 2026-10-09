@@ -1,7 +1,9 @@
 <?php
 
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\{Route,DB,Cache,Schema};
+use Starlight93\LaravelSmartApi\Helpers\{ApiFunc as Api, EditorFunc as Ed};
+use Carbon\Carbon;
 use Jfcherng\Diff\Factory\RendererFactory;
 use Rap2hpoutre\LaravelLogViewer\LogViewerController;
 
@@ -17,8 +19,7 @@ Route::get('/', function(){
         "Logs" => url("/docs/logs"),
         "Data Uploader" => url("/docs/uploader"),
         // "DB Schema" => url("/docs/schema"),
-        // "API Doc" => url("/docs/api"),
-        "API Request" => url("/docs/api-request")
+        "API Docs" => url("/docs/api")
     ]);
 });
 
@@ -38,7 +39,7 @@ Route::post('/activities', function(Request $req){
     }else{
         return Ed::getDeveloperActivities( html: true );
     }
-});
+})->middleware('throttle:10,1');
 
 Route::get('/activities/{id}', function( Request $req, $id ){
     $activities = Cache::get( "developer_activities" );
@@ -72,7 +73,7 @@ Route::post('/uploader', function(Request $req){
         $schema = Cache::get('generated-models-schema');
         return view("editor::uploader", compact('schema'));
     }
-});
+})->middleware('throttle:10,1');
 
 /*=========================================================== Menu ==================================*/
 Route::get('/menu', function(Request $req){
@@ -90,7 +91,7 @@ Route::post('/menu', function(Request $req){
     }else{
         if($req->header('authorization')){
             $data = $req->all();
-            $data['created_at'] = \Carbon::now();
+            $data['created_at'] = Carbon::now();
             $createdId = DB::table('default_menu')->insertGetId($data);
             return response()->json( ['message'=>'created successfully', 'id'=>$createdId]);
         }else{
@@ -98,7 +99,7 @@ Route::post('/menu', function(Request $req){
             return view("editor::menu", compact('schedules'));
         }
     }
-});
+})->middleware('throttle:10,1');
 
 Route::delete('/menu/{id}', function(Request $req, $id){
     if( @$req->header('authorization')!=config("editor.password") ) abort(401, 'Unauthorized');
@@ -109,7 +110,7 @@ Route::delete('/menu/{id}', function(Request $req, $id){
 Route::put('/menu/{id}', function( Request $req, $id ){
     if( @$req->header('authorization')!=config("editor.password") ) abort(401, 'Unauthorized');
     $data = $req->all();
-    $data['updated_at'] = \Carbon::now();
+    $data['updated_at'] = Carbon::now();
     DB::table('default_menu')->where('id', $id)->update($data);
     return response()->json( ['message'=>'updated successfully']);
 });
@@ -129,7 +130,7 @@ Route::post('/scheduler', function(Request $req){
     }else{
         if($req->header('authorization')){
             $data = $req->all();
-            $data['created_at'] = \Carbon::now();
+            $data['created_at'] = Carbon::now();
             $createdId = DB::table('default_schedules')->insertGetId($data);
             return response()->json( ['message'=>'created successfully', 'id'=>$createdId]);
         }else{
@@ -137,7 +138,7 @@ Route::post('/scheduler', function(Request $req){
             return view("editor::scheduler", compact('schedules'));
         }
     }
-});
+})->middleware('throttle:10,1');
 
 Route::delete('/scheduler/{id}', function(Request $req, $id){
     if( @$req->header('authorization')!=config("editor.password") ) abort(401, 'Unauthorized');
@@ -148,19 +149,111 @@ Route::delete('/scheduler/{id}', function(Request $req, $id){
 Route::put('/scheduler/{id}', function( Request $req, $id ){
     if( @$req->header('authorization')!=config("editor.password") ) abort(401, 'Unauthorized');
     $data = $req->all();
-    $data['updated_at'] = \Carbon::now();
+    $data['updated_at'] = Carbon::now();
     DB::table('default_schedules')->where('id', $id)->update($data);
     return response()->json( ['message'=>'updated successfully']);
 });
 
-Route::get('/api', function(Request $req){
-    $schema = json_decode(json_encode(Cache::get('generated-models-schema')));
-    return view("editor::api-doc", compact('schema'));
+// Proteksi password (config editor.password). Route docs tanpa middleware web/session => cookie HMAC.
+$docsToken = fn() => hash_hmac('sha256', (string)config('editor.password'), (string)config('app.key'));
+Route::post('/api', function(Request $req) use ($docsToken){
+    if( !hash_equals((string)config('editor.password'), (string)$req->password) ){
+        return view('editor::unauthorized')->with('data', ['url' => url('/docs/api'), 'salah' => true]);
+    }
+    return redirect('/docs/api')->withCookie(cookie('docs_api', $docsToken(), 480, '/docs', null, null, true));
+})->middleware('throttle:10,1');
+
+// Spec dibangun tiap request dari CustomModel + skema tabel live => selalu sinkron, tanpa cache.
+Route::get('/api', function(Request $req) use ($docsToken){
+    if( !hash_equals($docsToken(), (string)$req->cookie('docs_api')) ){
+        return view('editor::unauthorized')->with('data', ['url' => url('/docs/api')]);
+    }
+    $actionPrefix = env('FUNCTION_API_PREFIX', 'action');
+    $resources = [];
+    $names = (array) config('project.models_auto_generated', []);
+    if( in_array('*', $names) ){
+        $names = array_map(fn($f) => basename($f, '.php'), glob(app_path('Models/CustomModels/*.php')));
+    }
+    foreach( $names as $name ){
+        $model = Api::getCustom($name);
+        if( !$model || !(fn() => $this->publishAsResource ?? true)->call($model) ) continue;
+        $prop = fn($p) => (array)(fn() => $this->$p ?? [])->call($model); // properti bisa protected
+        $class = get_class($model);
+        $actions = $publics = $scopes = [];
+        foreach( (new ReflectionClass($model))->getMethods() as $m ){
+            if( $m->class !== $class || $m->isPrivate() || $m->isStatic() ) continue; // hanya yg ditulis di CustomModel
+            if( $m->isPublic() && preg_match("/^$actionPrefix(.+)/", $m->name, $x) ) {
+                $actions[] = ['name' => lcfirst($x[1])] + \Starlight93\LaravelSmartApi\Helpers\ActionDoc::parse($m);
+            } elseif( $m->isPublic() && preg_match('/^public_(.+)/', $m->name, $x) ) {
+                $publics[] = ['name' => $x[1]] + \Starlight93\LaravelSmartApi\Helpers\ActionDoc::parse($m);
+            } elseif( preg_match('/^scope(.+)/', $m->name, $x) ) {
+                $doc = \Starlight93\LaravelSmartApi\Helpers\ActionDoc::parse($m);
+                $scopes[] = [
+                    'name' => lcfirst($x[1]),
+                    'description' => $doc['description'] ?? '',
+                ];
+            }
+        }
+        $resources[] = [
+            'name'       => $name,
+            'columns'    => array_map(fn($c) => [
+                'name' => $c['name'], 'type' => $c['type_name'], 'nullable' => $c['nullable'],
+            ], Schema::getColumns($model->getTable())),
+            'required'   => $prop('required'),
+            'createable' => $prop('createable'),
+            'updateable' => $prop('updateable'),
+            'patchable'  => $prop('enablePatchColumns'),
+            'details'    => $prop('details'),
+            'params'     => method_exists($model, 'allowedQueryParams') ? $model->allowedQueryParams() : [],
+            'actions'    => $actions,
+            'publics'    => $publics,
+            'scopes'     => $scopes,
+        ];
+    }
+    
+    $stdGroups = [];
+    foreach (Route::getRoutes()->getRoutes() as $route) {
+        if (!\Illuminate\Support\Str::startsWith($route->uri(), 'api/')) continue;
+        $uses = $route->getAction('uses');
+        if (is_string($uses) && !\Illuminate\Support\Str::contains($uses, 'Starlight93\\')) {
+            [$class, $method] = explode('@', $uses);
+            if (method_exists($class, $method)) {
+                $ref = new ReflectionMethod($class, $method);
+                $doc = \Starlight93\LaravelSmartApi\Helpers\ActionDoc::parse($ref);
+                $stdGroups[$class][] = [
+                    'name' => $method,
+                    'path' => $route->uri(),
+                    'method' => $route->methods()[0],
+                    'rules' => $doc['rules'],
+                    'body' => $doc['body'],
+                    'response' => $doc['response'],
+                    'description' => $doc['description'] ?? '',
+                ];
+            }
+        }
+    }
+    foreach ($stdGroups as $class => $actions) {
+        $baseName = preg_replace('/Controller$/i', '', class_basename($class));
+        $title = ucwords(str_replace('_', ' ', \Illuminate\Support\Str::snake($baseName)));
+        if (empty(trim($title))) {
+            $title = 'Api';
+        }
+        $resources[] = [
+            'name' => $title,
+            'isStandard' => true,
+            'actions' => $actions,
+            'columns' => [], 'required' => [], 'createable' => [], 'updateable' => [], 'patchable' => [], 'details' => [], 'params' => [], 'publics' => [], 'scopes' => []
+        ];
+    }
+    return view('editor::api-docs', ['spec' => [
+        'app'       => config('app.name'),
+        'baseUrl'   => url('/'),
+        'prefix'    => trim(config('api.route_prefix'), '/'),
+        'resources' => $resources,
+    ]]);
 });
 
-Route::get('/api-request', function(Request $req){
-    return view("editor::api-request");
-});
+Route::redirect('/api-request', '/docs/api');
 /* ==================================================== LOG ================================= */
 Route::get('/logs', function(Request $req){
     if( @$req->has('l') || @$req->has('clean') || @$req->has('del') || @$req->has('dl') || @$req->has('delall') ){
@@ -180,7 +273,7 @@ Route::post('/logs', function(Request $req){
     }else{
         return (new LogViewerController)->index();
     }
-});
+})->middleware('throttle:10,1');
 
 
 

@@ -6,6 +6,7 @@ use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Carbon\Carbon;
+use Starlight93\LaravelSmartApi\Helpers\ApiFunc as Api;
 
 class Upload implements CastsAttributes
 {
@@ -22,9 +23,9 @@ class Upload implements CastsAttributes
         }
         
         $oldValue = $model->getRawOriginal($key);
-        $custom = \Api::getCustom( \Api::getTableOnly( $model->getTable() ) );
+        $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
         if( count($custom->fileColumns)>0 && in_array($key, $custom->fileColumns) ){
-            $modelName = \Api::getTableOnly( $model->getTable() );
+            $modelName = Api::getTableOnly( $model->getTable() );
 
             if( $oldValue ){
                 if(Str::contains($value, "$modelName/") || Str::startsWith( Str::lower($value), "http")){

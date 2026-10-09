@@ -17,7 +17,7 @@ class EditorFunc {
 
     public static function __callStatic($method, $args): mixed
     {
-        return (new static)->$method(...$args);
+        return (new self)->$method(...$args);
     }
 
     /**
@@ -263,14 +263,14 @@ class EditorFunc {
 
         $table = self::getBasic( $filename )->getTable();
         $filename = Str::camel(ucfirst($filename));
-        $pathPrefix = Api::isLumen() ? "tests/$filename" :"tests/Feature/$filename";
+        $pathPrefix = "tests/Feature/$filename";
         $path = base_path($pathPrefix."Test.php");
         if( ! File::exists($path) ){
             return str_replace( [
                 "___class___","__table__","__resource__","__prefix__"
             ],[
                 $filename, $table, $filename, config("api.route_prefix")
-            ],File::get( self::lib_path("templates/".(Api::isLumen()?'LumenTest':'LaravelTest').".stub") ) );
+            ],File::get( self::lib_path("templates/LaravelTest.stub") ) );
         }
         if($string){
             return File::get($path);

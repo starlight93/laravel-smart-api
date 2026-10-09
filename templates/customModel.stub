@@ -13,6 +13,7 @@ class __class extends __basicClass
 
     //public $createAdditionalData = ["creator_id"=>"auth:id"];
     //public $updateAdditionalData = ["last_editor_id"=>"auth:id"];
+    protected $publishAsResource=true;
 
     
 }

@@ -30,7 +30,7 @@ class ApiFunc {
         $pairs = explode("&", !app()->request->isMethod('GET') ? file_get_contents("php://input") : (@$_SERVER['QUERY_STRING']??@$_SERVER['REQUEST_URI']));
         $data = (object)[];
         foreach ($pairs as $pair) {
-            $nv = explode("=", $pair);
+            $nv = explode("=", $pair, 2); // value boleh mengandung "=" (if_x=>=5)
             if(count($nv)<2) continue;
             $name = urldecode($nv[0]);
             $value = urldecode($nv[1]);
@@ -188,7 +188,7 @@ class ApiFunc {
                 }
                 
                 if($joinMax>0){
-                    _joinRecursiveAlias($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
+                    self::_joinRecursiveAlias($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
                 }
             }
         }
@@ -302,15 +302,6 @@ class ApiFunc {
         if( $isParent ){
             $givenScopes[] = 'filters';
             $givenScopes[] = 'directFilters';
-            
-            if( self::req('whereNull'))  $givenScopes[] = 'null';
-            if( self::req('orWhereNull'))  $givenScopes[] = 'orNull';
-            if( self::req('whereNotNull'))  $givenScopes[] = 'notNull';
-            if( self::req('orWhereNotNull'))  $givenScopes[] = 'orNotNull';
-        }
-        
-        if( self::req("query_name") && self::req('query_name')!=='null' && !app()->request->route('id')){
-            $givenScopes[] = 'queryParam';
         }
         
         if(  self::req("orin") && strpos( self::req("orin"),":")!==false ){
@@ -622,9 +613,9 @@ class ApiFunc {
             }
             if($joinMax>0){
                 if(self::req('api_version')==2){
-                    _joinRecursiveAlias($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
+                    self::_joinRecursiveAlias($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
                 }else{
-                    _joinRecursive($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
+                    self::_joinRecursive($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
                 }
             }
         }
@@ -827,7 +818,7 @@ class ApiFunc {
             }
             
             if($joinMax>1){
-                _joinRecursiveAlias($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
+                self::_joinRecursiveAlias($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
             }
         }
         
@@ -889,7 +880,7 @@ class ApiFunc {
                 $allColumns[]   = "$parentName.$column";
             }
             if($joinMax>1){
-                _joinRecursive($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
+                self::_joinRecursive($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
             }
         }
         
@@ -976,11 +967,6 @@ class ApiFunc {
     public static function getCore( $name ){
         $string = "\App\Cores\\$name";
         return class_exists( $string )?new $string:null;
-    }
-
-    public static function isLumen() :bool
-    {
-        return !(app() instanceof \Illuminate\Foundation\Application);
     }
 
     /** jwt | sanctum | passport */

@@ -4,7 +4,6 @@ namespace Starlight93\LaravelSmartApi;
 use Illuminate\Support\ServiceProvider;
 use Starlight93\LaravelSmartApi\Helpers\ApiFunc as Api;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Facade;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\Schema;
@@ -34,17 +33,10 @@ class ApiServiceProvider extends ServiceProvider{
             return $this;
         });
 
-        if( Api::isLumen() ){
-            $this->app->singleton(
-                ExceptionHandler::class,
-                \Starlight93\LaravelSmartApi\Exceptions\LumenHandler::class
-            );
-        }else{
-            $this->app->singleton(
-                ExceptionHandler::class,
-                \Starlight93\LaravelSmartApi\Exceptions\LaravelHandler::class
-            );
-        }
+        $this->app->singleton(
+            ExceptionHandler::class,
+            \Starlight93\LaravelSmartApi\Exceptions\LaravelHandler::class
+        );
     }
 
 
@@ -58,40 +50,7 @@ class ApiServiceProvider extends ServiceProvider{
         config(['start_time' => microtime(true)]);
         $this->mergeConfigFrom(__DIR__.'/../config/api.php', 'api');
 
-        if( Api::isLumen() ){
-            try{
-                Facade::getFacadeRoot(); // if facades activated
-            }catch(\Exception $err){
-                $this->app->withFacades();
-                $this->app->withEloquent();
-            }
-            
-            $this->app->configure('auth');
-            $this->app->configure('services');
-            if( Api::authDriver() === 'jwt' ){
-                $this->app->register(\Tymon\JWTAuth\Providers\LumenServiceProvider::class);
-            }
-            $this->app->register(\App\Providers\AuthServiceProvider::class);
-            $this->app->register(\Rap2hpoutre\LaravelLogViewer\LaravelLogViewerServiceProvider::class);
-
-            if(class_exists('\Illuminate\Mail\MailServiceProvider')){
-                $this->mergeConfigFrom(__DIR__.'/../config/mail.php', 'mail');
-                $this->app->register(\Illuminate\Mail\MailServiceProvider::class);
-
-                $this->app->alias('mail.manager', Illuminate\Mail\MailManager::class);
-                $this->app->alias('mail.manager', Illuminate\Contracts\Mail\Factory::class);
-
-                $this->app->alias('mailer', Illuminate\Mail\Mailer::class);
-                $this->app->alias('mailer', Illuminate\Contracts\Mail\Mailer::class);
-                $this->app->alias('mailer', Illuminate\Contracts\Mail\MailQueue::class);
-            }
-            $this->app->middleware([
-                \Starlight93\LaravelSmartApi\Http\Middleware\LumenCorsMiddleware::class
-            ]);
-            $this->app->routeMiddleware([
-                'auth' => \App\Http\Middleware\Authenticate::class
-            ]);
-        }elseif( Api::authDriver() === 'jwt' ){
+        if( Api::authDriver() === 'jwt' ){
             // Stub config sanctum hanya bila sanctum memang tidak terpasang;
             // kalau host memakai sanctum (install:api), config-nya jangan dikosongkan.
             if( !class_exists(\Laravel\Sanctum\Sanctum::class) ) config(['sanctum'=>[]]);
@@ -120,9 +79,6 @@ class ApiServiceProvider extends ServiceProvider{
             Console\ProjectDestroyCommand::class,
             Console\EnvKeyCommand::class,
         ];
-        if( Api::isLumen() ){
-            $commands[] = Console\StorageLinkCommand::class;
-        }
         $this->commands( $commands );
     }
     /**
@@ -204,7 +160,7 @@ class ApiServiceProvider extends ServiceProvider{
             'redirect'      => url('/auth/callback/google')
         ]]);
 
-        if(!Api::isLumen() && Api::overridesAuthConfig()){
+        if( Api::overridesAuthConfig() ){
             config(["auth.defaults"=> [
                 'guard' => 'api',
                 'passwords' => 'users',

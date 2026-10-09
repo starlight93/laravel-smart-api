@@ -17,7 +17,7 @@ use Starlight93\LaravelSmartApi\Helpers\EditorFunc as Ed;
 use Starlight93\LaravelSmartApi\Helpers\ApiFunc as Api;
 use App\Http\Controllers\Controller;
 use DateTime;
-use Validator;
+use Illuminate\Support\Facades\Validator;
 use Exception;
 use Carbon\Carbon;
 
@@ -335,7 +335,7 @@ class EditorController extends Controller
                 if( strpos($view->getName(),"pg_catalog.")!==false || strpos($view->getName(),"information_schema.")!==false ){
                     continue;
                 }
-                $columnNames = \Schema::getColumnListing(str_replace('public.','',$view->getName()));
+                $columnNames = Schema::getColumnListing(str_replace('public.','',$view->getName()));
                 $columns     = [];
                 foreach($columnNames as $key => $column){
                     $columns[] = [
@@ -638,7 +638,8 @@ class EditorController extends Controller
         return "OK";
     }
 
-    public function createModels(Request $request, $tableName=null) {
+    // $explicit=false: dipanggil otomatis (readMigrations/doMigrate) => CustomModel hanya utk tabel di project.models_auto_generated
+    public function createModels(Request $request, $tableName=null, $explicit=true) {
         $this->hasMany = "
     public function __child()
     {
@@ -664,6 +665,8 @@ class EditorController extends Controller
         }
         $dataForJSON = [];
         $tableKhusus = $tableName;
+        // config/project.php: tabel yang Basic(Generated)+CustomModel-nya di-generate otomatis; '*' = semua
+        $auto = (array) config('project.models_auto_generated', []);
         
         foreach($schema['tables'] as $key => $table)
         {
@@ -822,10 +825,13 @@ class EditorController extends Controller
                 str_replace(["{","}",'":'],["[","\t]",'"=>'],json_encode($table->uniques, JSON_PRETTY_PRINT))
             ],$paste);
             
-            File::put( "$this->generatedModelsPath/$className.php",$paste);
+            $hasCustom = File::exists( "$this->modelsPath/CustomModels/$className.php" );
+            $wanted = ($explicit && $className===$tableKhusus) || in_array('*', $auto) || in_array($className, $auto);
+            // Basic tetap ditulis utk CustomModel yg sudah ada agar parent class-nya tidak hilang
+            if( $wanted || $hasCustom ) File::put( "$this->generatedModelsPath/$className.php",$paste);
             
-            if( $className!==$tableKhusus && !$request->has('console') ){continue;}
-            if( ($request->has('rewrite_custom') && $request->rewrite_custom=='true') || !File::exists( "$this->modelsPath/CustomModels/$className.php" ) ){
+            if( !$wanted ){continue;}
+            if( ($request->has('rewrite_custom') && $request->rewrite_custom=='true') || !$hasCustom ){
                 File::put( "$this->modelsPath/CustomModels/$className.php",$pasteCustom);
             }
         }
@@ -836,7 +842,7 @@ class EditorController extends Controller
 
     public function mail(Request $request)
     {
-        Mail::to($request->email)->send(new \App\Mails\SendMailable($request->name));        
+        Mail::to($request->email)->send(new \Starlight93\LaravelSmartApi\Mails\SendMailable(env('APP_NAME').': Test Email', "Hai {$request->name}"));        
         return 'Email was sent';
     }
 
@@ -1014,7 +1020,7 @@ class EditorController extends Controller
                         return !in_array( $tb, $addedTables );
                     });
                     foreach($noMigrationTables as $tb){
-                        $this->createModels( $req, $tb );
+                        $this->createModels( $req, $tb, false );
                         $hasil = Artisan::call('migrate:generate', [
                             '--path'    => database_path("migrations/projects"),
                             '--tables'  => $tb,
@@ -1073,7 +1079,7 @@ class EditorController extends Controller
     }
 
     public function readLog(Request $req, $table=null){
-        return getLog($table.".json");
+        abort(501, 'readLog belum diimplementasi (getLog() tidak pernah didefinisikan)');
     }
 
     public function readTest(Request $req, $table=null){
@@ -1153,7 +1159,7 @@ class EditorController extends Controller
                 $return  = null;
                 // $phpBin = 'php'.substr(phpversion(),0,3);
                 $phpBin = env('PHPBIN','php');
-                $testSuite = Api::isLumen()?'':'--testsuite=Feature';
+                $testSuite = '--testsuite=Feature';
                 exec("cd $basePath && $phpBin $fileExe $testSuite --filter=$className --testdox-text=$fileLog", $output, $return);
                 $fileLogRes = File::get($fileLog);;
             }catch(Exception $e){
@@ -1245,7 +1251,7 @@ class EditorController extends Controller
                 '--path' => $file,
                 '--force' => true,
             ]);
-            $this->createModels( $req, $table );
+            $this->createModels( $req, $table, false );
             $this->ensureRefIndexes( $table );
             Cache::forget( 'migration-list' );
         }catch(Exception $e){
@@ -1318,7 +1324,7 @@ class EditorController extends Controller
     public function editTest(Request $req, $table=null)
     {
         $table = Str::camel(ucfirst($table));
-        $pathPrefix = Api::isLumen()?"tests/$table":"tests/Feature/$table";
+        $pathPrefix = "tests/Feature/$table";
         $path = base_path($pathPrefix."Test.php");
         File::put($path, $req->text);
         Ed::devTrack( 'Updating Testing', $table );
@@ -1546,14 +1552,24 @@ class EditorController extends Controller
     }
     public function uploadLengkapi(Request $request){
         $data = $request->data;
-        $dataArray = [];
+        $queryCache = []; // Caching query hasil (SELECT)
+        $bcryptCache = []; // Caching hasil hashing (bcrypt)
+        
+        $hasher = null;
+        
         foreach($data as $index => $dt){
             foreach($dt as $indexCol => $col){
                 if( strpos( strtolower($col),"select ")!==false ){
-                    $data[$index][$indexCol] = Api::getRawData( $col );
+                    if( !array_key_exists($col, $queryCache) ) {
+                        $queryCache[$col] = Api::getRawData( $col );
+                    }
+                    $data[$index][$indexCol] = $queryCache[$col];
                 }elseif( strpos( strtolower($col),"bcrypt::")!==false ){
-                    $hasher = app()->make('hash');
-                    $data[$index][$indexCol] = $hasher->make( str_replace(['bcrypt::'], [''], $col) );
+                    if( !array_key_exists($col, $bcryptCache) ) {
+                        if(!$hasher) $hasher = app()->make('hash');
+                        $bcryptCache[$col] = $hasher->make( str_replace(['bcrypt::'], [''], $col) );
+                    }
+                    $data[$index][$indexCol] = $bcryptCache[$col];
                 }
             }
         }
