@@ -176,8 +176,11 @@ Route::get('/api', function(Request $req) use ($docsToken){
     }
     foreach( $names as $name ){
         $model = Api::getCustom($name);
-        if( !$model || !(fn() => $this->publishAsResource ?? true)->call($model) ) continue;
-        $prop = fn($p) => (array)(fn() => $this->$p ?? [])->call($model); // properti bisa protected
+        if( !($model instanceof \Illuminate\Database\Eloquent\Model) ) continue;
+        // lewat Reflection: properti bisa protected, dan tidak jatuh ke __get (atribut/relasi) bila tidak dideklarasikan
+        $read = fn($p, $default) => property_exists($model, $p) ? ((new ReflectionProperty($model, $p))->getValue($model) ?? $default) : $default;
+        if( !$read('publishAsResource', true) ) continue;
+        $prop = fn($p) => (array)$read($p, []);
         $class = get_class($model);
         $actions = $publics = $scopes = [];
         foreach( (new ReflectionClass($model))->getMethods() as $m ){
@@ -187,68 +190,64 @@ Route::get('/api', function(Request $req) use ($docsToken){
             } elseif( $m->isPublic() && preg_match('/^public_(.+)/', $m->name, $x) ) {
                 $publics[] = ['name' => $x[1]] + \Starlight93\LaravelSmartApi\Helpers\ActionDoc::parse($m);
             } elseif( preg_match('/^scope(.+)/', $m->name, $x) ) {
-                $doc = \Starlight93\LaravelSmartApi\Helpers\ActionDoc::parse($m);
-                $scopes[] = [
-                    'name' => lcfirst($x[1]),
-                    'description' => $doc['description'] ?? '',
-                ];
+                $scopes[] = ['name' => lcfirst($x[1])] + \Starlight93\LaravelSmartApi\Helpers\ActionDoc::parse($m);
             }
         }
         $resources[] = [
             'name'       => $name,
             'columns'    => array_map(fn($c) => [
                 'name' => $c['name'], 'type' => $c['type_name'], 'nullable' => $c['nullable'],
-            ], Schema::getColumns($model->getTable())),
+            ], (array) Schema::getColumns($model->getTable())),
             'required'   => $prop('required'),
             'createable' => $prop('createable'),
             'updateable' => $prop('updateable'),
             'patchable'  => $prop('enablePatchColumns'),
             'details'    => $prop('details'),
-            'params'     => method_exists($model, 'allowedQueryParams') ? $model->allowedQueryParams() : [],
+            'params'     => method_exists($model, 'allowedQueryParams') ? (array) $model->allowedQueryParams() : [],
             'actions'    => $actions,
             'publics'    => $publics,
             'scopes'     => $scopes,
         ];
     }
-    
+
+    $prefix = trim((string) config('api.route_prefix'), '/');
+    $hasBatch = false;
     $stdGroups = [];
+    $seen = [];
     foreach (Route::getRoutes()->getRoutes() as $route) {
-        if (!\Illuminate\Support\Str::startsWith($route->uri(), 'api/')) continue;
+        $uri = $route->uri();
+        if ($prefix !== '' && $uri === "$prefix/_batch") $hasBatch = true;
+        if (!\Illuminate\Support\Str::startsWith($uri, 'api/')) continue;
+        $key = strtoupper($route->methods()[0]).'|'.$uri;
+        if (isset($seen[$key])) continue;
+        $seen[$key] = true;
         $uses = $route->getAction('uses');
-        if (is_string($uses) && !\Illuminate\Support\Str::contains($uses, 'Starlight93\\')) {
-            [$class, $method] = explode('@', $uses);
-            if (method_exists($class, $method)) {
-                $ref = new ReflectionMethod($class, $method);
-                $doc = \Starlight93\LaravelSmartApi\Helpers\ActionDoc::parse($ref);
-                $stdGroups[$class][] = [
-                    'name' => $method,
-                    'path' => $route->uri(),
-                    'method' => $route->methods()[0],
-                    'rules' => $doc['rules'],
-                    'body' => $doc['body'],
-                    'response' => $doc['response'],
-                    'description' => $doc['description'] ?? '',
-                ];
-            }
-        }
+        // closure / invokable (tanpa @) dilewati; controller package sendiri tidak didokumentasikan di sini
+        if (!is_string($uses) || !str_contains($uses, '@') || str_contains($uses, 'Starlight93\\')) continue;
+        [$class, $method] = explode('@', $uses, 2);
+        if (!class_exists($class) || !method_exists($class, $method)) continue;
+        $doc = \Starlight93\LaravelSmartApi\Helpers\ActionDoc::parse(new ReflectionMethod($class, $method));
+        $stdGroups[$class][] = [
+            'name' => $method, 'path' => $uri, 'method' => $route->methods()[0],
+            'rules' => $doc['rules'], 'body' => $doc['body'], 'response' => $doc['response'],
+            'description' => $doc['description'] ?? '',
+            'params' => $doc['params'] ?? [],
+        ];
     }
     foreach ($stdGroups as $class => $actions) {
         $baseName = preg_replace('/Controller$/i', '', class_basename($class));
         $title = ucwords(str_replace('_', ' ', \Illuminate\Support\Str::snake($baseName)));
-        if (empty(trim($title))) {
-            $title = 'Api';
-        }
+        if (empty(trim($title))) $title = 'Api';
         $resources[] = [
-            'name' => $title,
-            'isStandard' => true,
-            'actions' => $actions,
+            'name' => $title, 'isStandard' => true, 'actions' => $actions,
             'columns' => [], 'required' => [], 'createable' => [], 'updateable' => [], 'patchable' => [], 'details' => [], 'params' => [], 'publics' => [], 'scopes' => []
         ];
     }
     return view('editor::api-docs', ['spec' => [
         'app'       => config('app.name'),
         'baseUrl'   => url('/'),
-        'prefix'    => trim(config('api.route_prefix'), '/'),
+        'prefix'    => $prefix,
+        'batch'     => $hasBatch,
         'resources' => $resources,
     ]]);
 });

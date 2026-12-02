@@ -5,6 +5,10 @@ return [
     'user_active_when' => env('API_USER_ACTIVE_WHEN', ''), // API_USER_ACTIVE_WHEN=status:active
     'route_prefix' => env('API_ROUTE_PREFIX', 'api'),
     'provider' => env('API_PROVIDER', ''),
+    // GET /{route_prefix}/_batch: maksimal key (sub-request) per panggilan
+    'batch' => [
+        'max' => (int) env('API_BATCH_MAX', 10),
+    ],
 
     'auth' => [
         /*

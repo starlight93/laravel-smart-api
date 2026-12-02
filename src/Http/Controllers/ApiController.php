@@ -332,6 +332,18 @@ class ApiController extends Controller
             }
         }
 
+        // hook createRules/updateRules: terima rules default (auto + manual) sekali, rule baru masuk pass manual
+        $rulesHook = $operation."Rules";
+        if( method_exists($model, $rulesHook) ){
+            $autoValidators  = $autoValidators ?? [];
+            $merged          = $model->$rulesHook( array_merge($autoValidators, $arrayValidation) );
+            $autoValidators  = array_intersect_key($merged, $autoValidators);
+            $arrayValidation = array_diff_key($merged, $autoValidators);
+            if( $this->isPatch ){
+                $arrayValidation = array_filter($arrayValidation, fn($key) => Api::req($key) ? true : false, ARRAY_FILTER_USE_KEY);
+            }
+        }
+
         if(isset($data[0]) && is_array($data[0])){
             foreach ($data as $i => $isiData){
                 if(isset($model->autoValidator) && $model->autoValidator){
@@ -756,7 +768,8 @@ class ApiController extends Controller
             }
 
             $model->createAfter($finalModel, $data, $this->requestMeta, $finalModel->id);
-            $this->operationId=$finalModel->id;
+            // pgsql PDO kadang balikin bigint sbg string; uuid/string tetap apa adanya
+            $this->operationId = is_numeric($finalModel->id) ? (int)$finalModel->id : $finalModel->id;
             $this->success[] = "SUCCESS: data created in ".$model->getTable()." new id: $finalModel->id";
             foreach( $data as $key => $value ){
                 if(is_array($value) && count($value)>0 && $this->checkDetailExist($key, $detailsArray) ){    
@@ -793,7 +806,7 @@ class ApiController extends Controller
             return [
                 "status"=> "Data has been created successfully",
                 "model" => $modelName,
-                "id"    => $finalModel->id
+                "id"    => is_numeric($finalModel->id) ? (int)$finalModel->id : $finalModel->id
             ];
         }
         $model = null;   

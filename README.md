@@ -38,6 +38,45 @@ Fitur:
 - [x] Visualisasi tracking file changes (mini diff file seperti git)
 - [x] Fitur uploader data copy paste dari excel dan query-able sebelum diupload
 - [x] Aman dan dapat dimatikan fitur editor ini jika project sudah running tanpa perlu editing lagi
+- [x] MCP server (`/laradev/mcp`) untuk otomatisasi editor oleh AI agent, lihat [MCP Editor](#mcp-editor)
+
+### MCP Editor
+Tiap project yang memasang package ini otomatis punya endpoint MCP (Streamable HTTP, stateless):
+`POST {APP_URL}/laradev/mcp`. Auth cukup token developer dari `EDITOR_OWNERS` / `EDITOR_BACKENDERS` /
+`EDITOR_FRONTENDERS` (tanpa `EDITOR_PASSWORD`); tool yang muncul mengikuti role token.
+
+```bash
+claude mcp add --transport http nama-project https://nama-project.test/laradev/mcp \
+  --header "Authorization: Bearer <developer-token>"
+```
+atau `.mcp.json` di repo project:
+```json
+{ "mcpServers": { "nama-project": {
+    "type": "http", "url": "https://nama-project.test/laradev/mcp",
+    "headers": { "Authorization": "Bearer ${LARADEV_TOKEN}" } } } }
+```
+
+| Grup | Tool | Role |
+|---|---|---|
+| Overview | `project_overview` | semua |
+| Migration | `migration_read/write/create`, `migrate` (up/down/alter) | backend, owner |
+| Model | `model_generate`, `model_read`, `model_write` (lint `php -l`) | backend, owner |
+| Alter & test | `alter_read/write`, `test_read/write/run` | backend, owner |
+| Data | `data_preview`, `run_query` (rollback kecuali `commit`) | backend, owner |
+| Destruktif | `truncate`, `delete_all` (wajib `confirm` = nama tabel) | owner |
+| File editor | `file_read/write/create/delete` (js, blade; core khusus owner) | frontend, owner |
+| DB | `db_schema` (semua), `db_query` read-only (backend, owner) | |
+| Source | `code_search`, `code_definition`, `code_outline`, `code_read`, `code_list` (frontend hanya `resources/`, `public/`) | semua |
+| Log | `log_errors` (storage/logs, filter level/grep) | backend, owner |
+| Catatan | `docs_read`, `docs_write`: rules/keputusan project di `DOCS/*.md` (`EDITOR_MCP_DOCS`); daftar file ikut di instructions MCP | semua |
+| Darurat | `patch_urgent`: preview diff + `confirm_token`, ditulis hanya setelah user setuju; backup ke `storage/app/laradev-patches`, PHP dicek `php -l` | backend, owner |
+
+Catatan keamanan:
+- `.env*` bisa dibaca/di-grep/di-patch (backend, owner); patch `.env` tidak menyimpan diff/isi lama ke log aktivitas. `.git`, `*.key`/`*.pem`, `auth.json` tetap diblok.
+- `migrate` up/down pada tabel berisi data wajib `confirm`.
+- Token default `dev-owner` ditolak saat `APP_ENV=production`.
+- 20x gagal auth per IP = blok 5 menit.
+- Matikan dengan `EDITOR_MCP=false`.
 
 ## Kompatibilitas
 
@@ -141,6 +180,23 @@ API_AUTH_DRIVER=passport
 akan menutupi model bernama `user`. Solusi: kosongkan `routes/api.php`, atau set
 `API_ROUTE_PREFIX=data`.
 
+### Join relasi (`alwaysJoin`)
+Default list (`GET /api/{model}`) dan detail (`GET /api/{model}/{id}`) **tidak** join parent.
+- `?join=true` → join semua parent (perilaku lama).
+- `?selectfield=this.no,customer.name` / `?searchfield=customer.name` → otomatis join, hanya parent yang disebut.
+- Join selalu aktif per model: `public $alwaysJoin = true;` di CustomModel.
+
+Alias join di detail kini sama dengan list (dari nama kolom FK, mis. `customer_id` → `customer.name`);
+parameter `api_version` tidak lagi berpengaruh.
+
+### Batch GET
+```
+GET /api/_batch?products[paginate]=5&customers=&orders/1=
+→ {"data":{"products":...,"customers":...,"orders/1":...},"batch_log":{"products":{"success":true,"code":200},...}}
+```
+Tiap key = sub-request `GET /api/{key}` dengan header (Authorization) yang sama; nilai array = query string-nya.
+Item gagal tidak menggagalkan batch. Maksimal `API_BATCH_MAX` key.
+
 ### Yang di-override package ini pada aplikasi host
 Provider menimpa beberapa config runtime. Ketahui sebelum integrasi ke project yang sudah jalan:
 
@@ -196,6 +252,8 @@ tabel maupun nilai `.env` yang berubah.
 | EDITOR_FRONTENDERS | List user untuk developer frontend yang akan hanya mendapat akses blade dan js di editor online, misal: 001-dev-fe,002-dev-fe,dst cek [Middleware](src/Http/Middleware/EditorMiddleware.php?plain=1#L19) | - |
 | EDITOR_BACKENDERS | List user untuk developer backend yang akan hanya mendapat akses migration,model,dan bebarapa hal terkait Backend saja di editor online cek [Middleware](src/Http/Middleware/EditorMiddleware.php?plain=1#L20)| - |
 | EDITOR_OWNERS | List user untuk root dveloper yang akan dapat melihat semua fitur [Middleware](src/Http/Middleware/EditorMiddleware.php?plain=1#L21)| dev-owner |
+| EDITOR_MCP | Aktifkan endpoint MCP `/laradev/mcp` (auth token developer), lihat [MCP Editor](#mcp-editor) | true |
+| EDITOR_MCP_DOCS | Folder catatan/rules project untuk tool `docs_read`/`docs_write` | DOCS |
 | LOG_SENDER | Untuk logging websocket [Usage](src/Helpers/EditorFunc.php?plain=1#207)| - |
 | LOG_PATH | Untuk path channel logging websocket [Usage](src/Helpers/EditorFunc.php?plain=1#205)| - |
 | CLIENT_CHANNEL | Untuk trigger send websocket ke listener lain seperti frontend misalnya [Usage](src/Helpers/EditorFunc.php?plain=1#205)| - |
@@ -206,6 +264,7 @@ tabel maupun nilai `.env` yang berubah.
 | API_AUTH_GUARD | Guard untuk resolve user. Kosong = auto (jwt/passport → `api`, sanctum → `sanctum`) | - |
 | API_AUTH_OVERRIDE_CONFIG | Timpa `auth.*` aplikasi dengan milik package. Kosong = hanya saat driver `jwt` | - |
 | API_AUTH_TOKEN_NAME | Nama token yang dibuat saat login (sanctum/passport) | api |
+| API_BATCH_MAX | Maksimal key (sub-request) per `GET /{API_ROUTE_PREFIX}/_batch` [Usage](config/api.php?plain=1#L8)| 10 |
 
  - Setelah melakukan pengaturan di .env file, usahakan setting database connection telah benar, maka aplikasi akan mampu melakukan create models (di /app/Models/CustomModels) secara otomatis sesuai isi table di database (reverse engineering). Lakukan command CLI berikut:
  ```sh
@@ -236,4 +295,3 @@ Dengan membuat file migration, atau struktur DB yang ada maka akan mendapatkan f
 | Nama | Peran |
 | --- | --- |
 | [@starlight93](https://github.com/starlight93) | Author |
-| [Claude](https://claude.com/claude-code) (Anthropic) | Contributor — kompatibilitas Laravel 11/12/13, auth driver switchable (jwt/sanctum/passport) |

@@ -27,8 +27,39 @@ dan versioning mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `project:start --auth=jwt|sanctum|passport`; tanpa flag command bertanya interaktif dan memperingatkan
   bila `laravel/sanctum` atau `laravel/passport` belum terpasang.
 - Key `API_AUTH_*` beserta komentarnya ikut ditulis `project:env`.
+- `GET /{API_ROUTE_PREFIX}/_batch` (`BatchController`): beberapa GET dalam satu request,
+  respons `{data:{key:...}, batch_log:{key:{success,code}}}`. Batas key via `API_BATCH_MAX` (default 10).
+- `ModelTrait::$alwaysJoin` (default `false`) untuk default join list & detail. Kolom relasi di
+  `selectfield`/`searchfield` otomatis mengaktifkan join yang dibutuhkan saja.
+- `queries10rows` (preview 10 baris editor) bisa untuk tabel/view yang belum punya GeneratedModel:
+  baca meta dari DB live (`schema.table` didukung, prioritas `search_path`), cache 10 menit,
+  `?fresh=1` untuk paksa baca ulang, retry otomatis bila cache basi. `readAlter` juga tidak lagi
+  error tanpa GeneratedModel. Cache meta di-invalidate saat create/delete table, migrate, delete all.
+- MCP server editor `POST /laradev/mcp` (Streamable HTTP, stateless, tanpa dependency baru): auth Bearer
+  token developer (`EDITOR_OWNERS`/`BACKENDERS`/`FRONTENDERS`), tool difilter per role. Membungkus fitur
+  editor (migration, migrate, model, alter, test, run query, js/blade/core, truncate, delete all) plus
+  `db_schema`, `db_query` (read-only), `code_search/definition/outline/read/list`, `log_errors`, dan
+  `patch_urgent` (preview diff + confirm token, backup, `php -l`; `.env` ikut bisa di-patch tanpa diff di log),
+  `docs_read`/`docs_write` untuk rules/keputusan project di `DOCS/*.md` (`EDITOR_MCP_DOCS`).
+  Toggle `EDITOR_MCP` (default `true`).
+- /docs/api: dukung `@response` (contoh JSON) dan anotasi via komentar `//` (`@no-rules`, `@no-response`,
+  `@params`) di ActionDoc; body contoh kini bersarang dari rules `items.*.qty`.
+- /docs/api: grup "Scopes" (GET list `?scopes=`) dengan param dari rules scope; tabel query params untuk
+  endpoint controller via `@params`; entry "Batch GET" bila route `_batch` terdaftar.
+- Hook `createRules(array $defaultRules)` / `updateRules(array $defaultRules)` di `ModelTrait`.
+  Menerima rules default (auto validator + `createValidator()`/`updateValidator()`), boleh diubah,
+  ditambah, atau dihapus. Default pass-through.
 
 ### Changed
+- **BREAKING** List (`getData`) tidak lagi join parent secara default untuk model ber-`ModelTrait`
+  (`alwaysJoin = false`). Kirim `join=true` atau set `$alwaysJoin = true` di CustomModel untuk perilaku lama.
+- **BREAKING** Join di `getById` memakai alias seperti `getData` (dari nama kolom FK, mis. `customer.name`),
+  parent dicari di CustomModel dulu lalu GeneratedModel. Percabangan `api_version` dihapus. `join` kini juga
+  dibaca dari request.
+- `queries10rows` mengembalikan 400/404 JSON bila tabel kosong/tidak ditemukan, dan isi sel di-escape HTML.
+- /docs/api: route controller di-dedupe, key unik per method+path, closure/invokable dilewati; properti
+  model dibaca via Reflection (aman untuk protected, tanpa `__get`). Katalog param `join` disesuaikan
+  dengan `alwaysJoin`, `api_version` dihapus.
 - **BREAKING** `laravel/socialite` dihapus dari dependency. `src/routesSocialite.php`,
   `Http/Middleware/SocialiteMiddleware.php`, registrasi `SocialiteServiceProvider`, alias `Socialite`,
   override `services.google`, serta env `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` dihapus.
@@ -47,11 +78,29 @@ dan versioning mengikuti [Semantic Versioning](https://semver.org/lang/id/).
 - `project:start --migrate` kini minta konfirmasi karena `migrate:refresh` men-DROP tabel default.
 
 ### Fixed
+- `doMigrate` dan `deleteAll` tidak lagi menghapus `database/migrations/*.*` (migration bawaan host ikut
+  terhapus). Peninggalan Laravel lama sebelum ada `--path`; migrate sudah memakai `--path` per file.
 - `config(['sanctum'=>[]])` sebelumnya dijalankan tanpa syarat saat driver jwt sehingga config sanctum
   aplikasi host (stateful domains, guard, expiration) dikosongkan diam-diam. Sekarang hanya jalan bila
   `Laravel\Sanctum\Sanctum` tidak ada.
 - `UserController@register` memakai `unique:'.config('api.user_table')`, sebelumnya hardcode
   `unique:default_users` sehingga salah tabel saat `API_USER_TABLE` diubah.
+- SQL injection di `search`, `searchfield`, `orin`, `filter_*`, dan `filter_operator`: nilai sekarang
+  di-bind, nama kolom dibatasi `[a-z0-9_.]`, operator di-whitelist (selain itu jatuh ke default).
+- `scopeFilters` pada kolom relasi (`parent.kolom`) membaca tipe data dari model yang salah dan
+  menimpa `$model` sehingga filter berikutnya salah kolom.
+- Event model (`creating`, `saved`, `retrieved`, dst.) error bila tabel tidak punya CustomModel;
+  `useEncryption` tidak lagi crash pada kolom `_id` bernilai null.
+- `getFullTables()` mendaftarkan FK dobel bila kolom punya FK fisik sekaligus comment `fk`/`src`,
+  dan `createModels()` menulis `hasMany` dobel bila 2 FK dari child yang sama. Keduanya memicu
+  `Cannot redeclare` di GeneratedModel.
+- `AUTOCREATE_MIGRATION` memanggil `createModels()` (regenerate semua model) sekali per tabel;
+  sekarang sekali saja dan `migrate:generate` dipanggil sekali untuk semua tabel.
+- `databaseCheck` pgsql tanpa `database` error karena akses property ke array.
+- `UserController@user` mengecek `API_RESPONSE_FINALIZER` tapi membaca `RESPONSE_FINALIZER`;
+  sekarang konsisten `RESPONSE_FINALIZER`.
+- Id hasil create dikembalikan sebagai int (pgsql PDO mengembalikan bigint sebagai string);
+  id non-numerik (uuid) tidak diubah.
 
 ## [2.0.0] - 2025-11-05
 

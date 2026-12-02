@@ -27,6 +27,8 @@ trait ModelTrait {
     public $createAdditionalData = []; // example: 'field'=>'auth:id'
     public $updateAdditionalData = [];
     public $truncatable = false;
+    // default join saat request tidak kirim `join`; selectfield/searchfield relasi tetap auto-join
+    public $alwaysJoin = false;
     protected $publishAsResource = true; // false di CustomModel = sembunyikan dari /docs/api
 
     /**
@@ -59,7 +61,6 @@ trait ModelTrait {
     public function scopeSearch( $query, $allColumns )
     {
         $string  = trim(strtolower(Api::req('search')));
-        $string = str_replace( [ '\\','(',')', "'" ],[ "\'", '\\\\','\(','\)' ], $string);
         $table = $this->getTable();
         $searchfield = Api::req('searchfield');
         $additionalString = Api::getDriver()=="pgsql"?"::text":"";
@@ -75,11 +76,14 @@ trait ModelTrait {
                 if($searchfield){
                     $searchfieldArray = explode(",", strtolower($searchfield) );
                     foreach($searchfieldArray as $fieldSearching){
+                        // searchfield masuk raw SQL, jadi hanya nama kolom yg boleh
+                        $fieldSearching = trim($fieldSearching);
+                        if( !preg_match('/^[a-z0-9_.]+$/', $fieldSearching) ) continue;
                         if($isAutoPrefix && strpos($fieldSearching,".")===false){
                             $fieldSearching = "this.$fieldSearching";
                         }
                         $fieldSearching = str_replace( "this.","$table.", $fieldSearching );
-                        $query->orWhereRaw( "LOWER($fieldSearching$additionalString) LIKE '%$string%'");
+                        $query->orWhereRaw( "LOWER($fieldSearching$additionalString) LIKE ?", ["%$string%"] );
                     }
                 }else{
                     foreach($allColumns as $column){
@@ -95,7 +99,7 @@ trait ModelTrait {
                         if( $keyAliased ){
                             $kolomFixed = $keyAliased;
                         }
-                        $query->orWhereRaw("LOWER($kolomFixed) LIKE '%$string%'");
+                        $query->orWhereRaw("LOWER($kolomFixed) LIKE ?", ["%$string%"]);
                     }
                 }
         });
@@ -108,13 +112,14 @@ trait ModelTrait {
     {
         if( trim(explode(":", Api::req("orin"))[1]) == '' ) return;
         $table = $this->getTable();
-        $columnIn = explode(":", Api::req("orin"))[0];
-        $idsIn = explode(",", explode(":", Api::req("orin"))[1]);
-        $query->orWhereRaw( str_replace("this.","$table.", $columnIn)." IN (".implode(',',$idsIn).")" );
+        $columnIn = trim(explode(":", Api::req("orin"))[0]);
+        if( !preg_match('/^[a-zA-Z0-9_.]+$/', $columnIn) ) return;
+        $idsIn = array_map(fn($id) => trim($id, " '\""), explode(",", explode(":", Api::req("orin"))[1]));
+        $query->orWhereRaw( str_replace("this.","$table.", $columnIn)." IN (".implode(',', array_fill(0, count($idsIn), '?')).")", $idsIn );
     }
 
-        private function getDataType($col){
-            $columns = $this->columnsFull;
+        private function getDataType($col, $model = null){
+            $columns = ($model ?? $this)->columnsFull;
             foreach($columns as $column){
                 $column = explode(":", $column);
                 if($column[0]==$col){
@@ -138,11 +143,15 @@ trait ModelTrait {
         if( method_exists( $this, 'aliases') ){
             $aliases = $this->aliases();
         }
-        $model = $this;
         $additionalString = Api::getDriver()=="pgsql"?"::text":"";
-        $operator = $filteredCols['filter_operator'] ?? (Api::getDriver()=="pgsql"?"~*":'LIKE');
-        $query->where(function($q) use($filteredCols, $model, $additionalString, $operator, $aliases){
-            $table = $model->getTable();
+        $defaultOperator = Api::getDriver()=="pgsql"?"~*":'LIKE';
+        $operator = $filteredCols['filter_operator'] ?? $defaultOperator;
+        // operator masuk raw SQL
+        if( !in_array(strtolower(trim($operator)), ['like','ilike','not like','not ilike','~*','~','!~*','!~','=','!=','<>','>','>=','<','<='], true) ){
+            $operator = $defaultOperator;
+        }
+        $query->where(function($q) use($filteredCols, $additionalString, $operator, $aliases){
+            $table = $this->getTable();
             foreach( $filteredCols as $key => $val){
                 if( $key == 'filter_operator' ) continue;
 
@@ -150,15 +159,17 @@ trait ModelTrait {
                 $keyAliased = array_search( $column,$aliases ) ;
                 if( $keyAliased ){
                     $column = $keyAliased;
+                }elseif( !preg_match('/^[a-zA-Z0-9_.]+$/', $column) ){
+                    continue;
                 }
 
                 if( !Str::contains($column, '.') ){
                     $dataType = $this->getDataType($column);
-                    $column = in_array($column, $model->columns)?"this.$column":$column;
+                    $column = in_array($column, $this->columns)?"this.$column":$column;
                 }else{
                     $colArr = explode(".", $column);
-                    if($model=Api::getBasic( $colArr[0])){
-                        $dataType = $this->getDataType( $colArr[1] );
+                    if($basic=Api::getBasic( $colArr[0])){
+                        $dataType = $this->getDataType( $colArr[1], $basic );
                     }else{
                         $dataType = 'text';
                     }
@@ -178,7 +189,10 @@ trait ModelTrait {
                     $val = "%$val%";
                 }
                 $val = trim(strtolower($val));
-                $val = str_replace( [ '\\','(',')', "'" ],[ "\'",'\\\\','\(','\)' ], $val);
+                // escape kurung hanya utk regex/LIKE, operator pembanding pakai nilai apa adanya
+                if( !in_array(trim($operator), ['=','!=','<>','>','>=','<','<='], true) ){
+                    $val = str_replace( [ '\\','(',')' ],[ '\\\\','\(','\)' ], $val);
+                }
                 $q->whereRaw( "LOWER($column$additionalString) $operator (?)", [strtolower($val)] );
             }
         });
@@ -299,6 +313,18 @@ trait ModelTrait {
 
     public function updateValidator(){
         return [];
+    }
+
+    // hook: ubah/tambah/hapus rules default (auto + createValidator) sebelum validasi create
+    public function createRules(array $defaultRules): array
+    {
+        return $defaultRules;
+    }
+
+    // hook: sama seperti createRules, untuk update
+    public function updateRules(array $defaultRules): array
+    {
+        return $defaultRules;
     }
 
     public function customFind($p){
@@ -507,64 +533,35 @@ trait ModelTrait {
 
     protected static function booted()
     {
-        static::creating(function ( $model ) {
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onCreating') ) $custom->onCreating($model);
-        });
+        foreach (['creating', 'created', 'saving', 'saved', 'updating', 'updated', 'deleting', 'deleted'] as $event) {
+            static::$event(fn ($model) => static::callCustomHook($model, $event));
+        }
 
-        self::created(function( $model ){
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onCreated') ) $custom->onCreated($model);
-        });
-
-        self::saving(function( $model ){
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onSaving') ) $custom->onSaving($model);
-        });
-
-        self::saved(function( $model ){
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onSaved') ) $custom->onSaved($model);
-        });
-
-        self::updating(function( $model ){
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onUpdating') ) $custom->onUpdating($model);
-        });
-
-        self::updated(function( $model ){
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onUpdated') ) $custom->onUpdated($model);
-        });
-
-        self::deleting(function( $model ){
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onDeleting') ) $custom->onDeleting($model);
-        });
-
-        self::deleted(function( $model ){
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onDeleted') ) $custom->onDeleted($model);
-        });
-
-        self::retrieved(function( $model){
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onRetrieved') ) $custom->onRetrieved($model);
-            if($custom->useEncryption){
-                foreach ($model->toArray() as $key => $val) {
-                    if (Str::endsWith($key, '_id') ) {
-                        $model[$key] = $model->encrypt( $val );
-                    } else if (strpos($key, '.') > -1) {
-                        $exp = explode('.', $key);
-                        if (Str::endsWith($exp[count($exp) - 1], '_id') && is_numeric($val)) {
-                            $model[$key] = $model->encrypt($val);
-                        } else if (Str::is('id', $exp[count($exp) - 1]) && is_numeric($val)) {
-                            $model[$key] = $model->encrypt($val);
-                        }
+        static::retrieved(function ($model) {
+            $custom = static::callCustomHook($model, 'retrieved');
+            if (!$custom?->useEncryption) return;
+            foreach ($model->toArray() as $key => $val) {
+                if ($val === null) continue; // encrypt() tidak terima null
+                if (Str::endsWith($key, '_id')) {
+                    $model[$key] = $model->encrypt($val);
+                } else if (strpos($key, '.') > -1) {
+                    $exp = explode('.', $key);
+                    $last = $exp[count($exp) - 1];
+                    if ((Str::endsWith($last, '_id') || $last === 'id') && is_numeric($val)) {
+                        $model[$key] = $model->encrypt($val);
                     }
                 }
             }
         });
+    }
+
+    // tabel tanpa CustomModel => getCustom() null, jangan sampai event model ikut error
+    private static function callCustomHook($model, string $event): ?object
+    {
+        $custom = Api::getCustom(Api::getTableOnly($model->getTable()));
+        $method = 'on' . ucfirst($event);
+        if ($custom && method_exists($custom, $method)) $custom->$method($model);
+        return $custom;
     }
 
     protected $allowedParams = [

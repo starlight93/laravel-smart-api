@@ -124,16 +124,16 @@ class ApiFunc {
         $allColumns = $fieldSelected;
         $kembar = [];
         $joined = [];
-        $enableJoin = self::req('join', true);
+        $defaultJoin = property_exists($model, 'alwaysJoin') ? $model->alwaysJoin : true;
         if( $isParent ){
-            $enableJoin = self::req('join', true);
+            $enableJoin = self::req('join', $defaultJoin);
         }else{
-            $enableJoin = self::req2("$className.join", true);
+            $enableJoin = self::req2("$className.join", $defaultJoin);
         }
         $enableJoin = is_bool($enableJoin) ? $enableJoin : (strtolower($enableJoin) === 'false' ? false : true);
+        [$enableJoin, $selectFields] = self::resolveJoinNeeds($enableJoin, $table, !@$params->caller);
         if( $enableJoin ){
             $unjoins = !@$params->caller && self::req('unjoin')?array_map(Fn($d)=>$d."_id",explode( ',', self::req('unjoin') ) ):[];
-            $selectFields = !@$params->caller && self::req('selectfield') ? array_map(Fn($d)=>explode(".",$d)[0],array_filter(explode( ',', self::req('selectfield') ),Fn($d)=>Str::contains($d,".") )):[];
 
             foreach( $model->joins as $join ){
                 $arrayJoins=explode("=",$join);
@@ -170,7 +170,7 @@ class ApiFunc {
                     $aliasParent = str_replace( $className."_", '', $parent);
                 }
 
-                if( $selectFields && !in_array( $aliasParent, $selectFields ) ){
+                if( $selectFields && !in_array( $aliasParent, $selectFields ) && !in_array( $parent, $selectFields ) ){
                     continue;
                 }
 
@@ -511,6 +511,27 @@ class ApiFunc {
         return $data;
     }
 
+    /**
+     * Join dipaksa aktif bila selectfield/searchfield menyebut kolom relasi (alias.kolom),
+     * dan join dibatasi ke alias yg disebut saja.
+     * @return array [bool $join, string[] $aliasYangDibutuhkan] (array kosong = semua join)
+     */
+    private static function resolveJoinNeeds( bool $join, string $table, bool $fromRequest ): array
+    {
+        if( !$fromRequest ) return [ $join, [] ];
+        $selectfield = (string) self::req('selectfield');
+        $searchfield = (string) self::req('searchfield');
+        $fields = array_filter( array_map('trim', explode(',', "$selectfield,$searchfield")), fn($d) => Str::contains($d, '.') );
+        $aliases = array_values( array_unique( array_map(function($d) use ($table){
+            $prefix = explode('.', $d)[0];
+            return $prefix === 'this' ? $table : $prefix;
+        }, $fields) ) );
+
+        // join aktif tanpa selectfield => perilaku lama (semua join), searchfield tidak membatasi
+        if( $join && $selectfield === '' ) return [ true, [] ];
+        return [ $join || (bool) $aliases, $aliases ];
+    }
+
     public static function getById($model, $params)
     {
         $table = $model->getTable();
@@ -549,7 +570,11 @@ class ApiFunc {
         // }
         $joined=[];
         $allColumns = $fieldSelected;
-        if( @$params->join ){
+        $defaultJoin = property_exists($model, 'alwaysJoin') ? $model->alwaysJoin : false;
+        $doJoin = @$params->join ?? self::req('join', $defaultJoin);
+        $doJoin = is_bool($doJoin) ? $doJoin : (strtolower($doJoin) === 'false' ? false : true);
+        [$doJoin, $selectFields] = self::resolveJoinNeeds($doJoin, $table, !@$params->caller);
+        if( $doJoin ){
             $kembar = [];
             foreach( $model->joins as $join ){
                 $arrayJoins=explode("=",$join);
@@ -563,59 +588,44 @@ class ApiFunc {
                     $fullParent = $parent;
                 }
     
-                $joined[]=$parent;
                 $onParent = $arrayJoins[0];
                 $onMe = $arrayJoins[1];
-                $parentClassString = "\Starlight93\LaravelSmartApi\GeneratedModels\\$parent";
-        
                 $meArr = explode( ".", $onMe );
-                $aliasParent = str_replace('_id', 's', end( $meArr ));
-    
+
+                // alias join disamakan dgn getData (dulu beda per api_version)
+                $aliasParent = str_replace('_id', env('SUFFIX_PARENT_TABLE',''), end( $meArr ));
+                if( $aliasParent==='id' ){
+                    $aliasParent = str_replace( $className."_", '', $parent);
+                }
+
+                if( $selectFields && !in_array( $aliasParent, $selectFields ) && !in_array( $parent, $selectFields ) ){
+                    continue;
+                }
+
+                $parentClassString = "\App\Models\CustomModels\\$parent";
+                if( !class_exists($parentClassString) ){
+                    $parentClassString = "\Starlight93\LaravelSmartApi\GeneratedModels\\$parent";
+                }
                 if( !class_exists($parentClassString) ){
                     continue;
                 }
-                
-                if( !isset($kembar[$parent]) ){
-                    $kembar[$parent] = 1;
-                }else{
-                    $kembar[$parent] = $kembar[$parent]+1;
-                }
-                $parentName = $fullParent;
-                if(self::req('api_version')!=2 && $kembar[$parent]>1){
-                    $parentName = "$fullParent AS ".$parent.(string)$kembar[$parent];
-                    $onParentArray=explode(".",$onParent);
-                    if( count( $onParentArray )>2 ){
-                        $onParent = $onParentArray[1].".".$onParentArray[2];
-                    }
-                    $onParent = str_replace($parent,$parent.(string)$kembar[$parent],$onParent);
-                }
-    
-                if(self::req('api_version')==2){
-                    $parentName = "$fullParent AS $aliasParent";
-                    $onParent = str_replace($fullParent,$aliasParent,$onParent);
-                    // trigger_error(json_encode([$parentName,$onParent,$onMe]));
-                }
-    
+
+                $joined[]=$parent;
+                $kembar[$parent] = ($kembar[$parent] ?? 0) + 1;
+                $parentName = "$fullParent AS $aliasParent";
+                $onParent = str_replace($fullParent,$aliasParent,$onParent);
+
                 $model = $model->leftJoin($parentName,$onParent,"=",$onMe);
                 $parentClass = new $parentClassString;
-                if(self::req('api_version') !=2 && $kembar[$parent]>1){
-                    $parentName = $parent.(string)$kembar[$parent];
-                }
-                foreach($parentClass->columns as $column){
-                    if( self::req('api_version')==2 ){
-                        $colTemp = "$aliasParent.$column AS ".'"'.$aliasParent.".".$column.'"';
-                    }else{
-                        $colTemp = "$parentName.$column AS ".'"'.$parentName.".".$column.'"';
-                    }
+                $parentClass->asParent = true;
+                foreach($parentClass->getColumns() as $column){
+                    $colTemp = Str::contains(strtolower($column), ' as ') ? $column : "$aliasParent.$column AS ".'"'.$aliasParent.".".$column.'"';
                     $fieldSelected[]= $colTemp;
                     $allColumns[]   = "$parentName.$column";
                 }
-            }
-            if($joinMax>0){
-                if(self::req('api_version')==2){
+
+                if($joinMax>0){
                     self::_joinRecursiveAlias($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
-                }else{
-                    self::_joinRecursive($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
                 }
             }
         }

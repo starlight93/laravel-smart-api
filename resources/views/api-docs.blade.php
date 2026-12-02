@@ -107,15 +107,22 @@ const body = (r, fields) => Object.fromEntries(r.columns.filter(c => fields.incl
 const okMsg = op => ({message: op + ' Data sukses', success: [], errors: [], id: 1, processed_time: 0.01});
 // Bangun daftar endpoint per resource: CRUD, actions, scopes.
 // Endpoint statis UserController (routesApi.php, tanpa route_prefix). root:true = URL dari baseUrl, noAuth = tanpa header Authorization.
+// Batch GET di bawah route_prefix, hanya tampil bila route /{prefix}/_batch terdaftar (SPEC.batch).
 const AUTH = {name: 'authentication', auth: true, columns: [], required: [], details: [], params: [], actions: [], publics: [], scopes: []};
 SPEC.resources.unshift(AUTH);
 function authEndpoints(){
   const u = SPEC.resources.find(r => r.name === 'users'), user = u ? row(u) : {id: 1, name: 'string', email: 'string'};
+  const m = SPEC.resources.find(r => !r.auth && !r.isStandard), mName = m ? m.name : 'users', mRow = m ? row(m) : user;
+  const batch = SPEC.batch ? [{key: 'api-batch', title: 'Batch GET', method: 'GET', path: '/_batch',
+      query: `${mName}[paginate]=5&${mName}[page]=1&${mName}/1=`,
+      note: 'Gabungkan beberapa GET dalam satu panggilan. Tiap key query = sub-request <code>GET /' + esc(SPEC.prefix) + '/{key}</code> (key boleh <code>' + esc(mName) + '/1</code>); nilai array diteruskan sebagai query string sub-request, nilai kosong = tanpa parameter. Header Authorization ikut diteruskan dan middleware tujuan tetap berlaku. Satu item gagal tidak menggagalkan batch; lihat <code>batch_log</code>. Maks <code>API_BATCH_MAX</code> key (default 10). Key <code>_batch</code>, <code>login</code>, <code>logout</code> ditolak (400 di <code>batch_log</code>).',
+      example: {data: {[mName]: {data: [mRow], current_page: 1}, [mName + '/1']: {data: mRow}}, batch_log: {[mName]: {success: true, code: 200}, [mName + '/1']: {success: true, code: 200}}}}] : [];
   return {'': [
     {key: 'login', title: 'Login', method: 'POST', path: '/login', root: true, noAuth: true, body: {email: 'user@mail.com', password: 'secret'},
       example: {access_token: 'eyJ0eXAiOiJKV1Qi...', token_type: 'bearer', expires_in_mins: 60, data: user}},
     {key: 'user', title: 'Current user', method: 'GET', path: '/user', root: true, example: user},
     {key: 'logout', title: 'Logout', method: 'GET', path: '/logout', root: true, example: {message: 'Successfully logged out'}},
+    ...batch,
   ], 'OAuth PKCE (Passport, routes/web.php)': [
     {key: 'oauth-authorize', title: '1. Authorize (browser redirect)', method: 'GET', path: '/oauth/authorize', root: true, noAuth: true,
       query: 'client_id=CLIENT_UUID&redirect_uri=https://app/callback&response_type=code&scope=&state=RANDOM_STATE&code_challenge=BASE64URL_SHA256_VERIFIER&code_challenge_method=S256',
@@ -133,7 +140,10 @@ function authEndpoints(){
 function endpoints(r){
   if (r.auth) return authEndpoints();
   if (r.isStandard) return { '': r.actions.map(a => ({
-      key: 'std-' + a.name, title: toTitle(a.name), method: a.method, path: '/' + a.path, root: true, body: a.body, anyMethod: false,
+      key: 'std-' + a.method + '-' + a.path.replace(/[\/{}\.]/g, '-'), title: toTitle(a.name), method: a.method, path: '/' + a.path, root: true, body: a.body, anyMethod: false,
+      // anotasi params di docblock/komentar => tabel query params
+      params: (a.params || []).length ? 'list' : undefined, paramSrc: {params: a.params || []},
+      query: (a.params || []).includes('paginate') ? 'paginate=25&page=1' : undefined,
       example: a.response ?? '// tidak terdeteksi: definisikan return [...] atau response()->json([...])',
       description: a.description,
       note: Object.keys(a.rules).length ? `<table><tr><th>Field</th><th>Rules</th></tr>${Object.entries(a.rules).map(([k, v]) => `<tr><td><code>${esc(k)}</code></td><td>${esc(v)}</td></tr>`).join('')}</table>`
@@ -157,6 +167,12 @@ function endpoints(r){
       example: a.response ?? '// tidak terdeteksi: definisikan $response = [...] atau return [...] di action' + a.name.charAt(0).toUpperCase() + a.name.slice(1) + '()',
       note: Object.keys(a.rules).length ? `<table><tr><th>Field</th><th>Rules</th></tr>${Object.entries(a.rules).map(([k, v]) => `<tr><td><code>${esc(k)}</code></td><td>${esc(v)}</td></tr>`).join('')}</table>`
         : 'Rules tidak terdeteksi: definisikan <code>$rules = [...]</code> / <code>Validator::make($x, [...])</code>.'})),
+    // scope dipanggil lewat list (?scopes=nama); param dibaca dari request => contoh param masuk query string, bukan body
+    Scopes: (r.scopes || []).map(s => ({key: 'scope-' + s.name, title: s.name, method: 'GET', path: base,
+      query: new URLSearchParams({scopes: s.name, ...(s.body || {})}).toString(), example: list,
+      description: s.description,
+      note: Object.keys(s.rules || {}).length ? `<table><tr><th>Param</th><th>Rules</th></tr>${Object.entries(s.rules).map(([k, v]) => `<tr><td><code>${esc(k)}</code></td><td>${esc(v)}</td></tr>`).join('')}</table>`
+        : 'Rules tidak terdeteksi: definisikan <code>$rules = [...]</code> / <code>Validator::make($x, [...])</code> di scope' + s.name.charAt(0).toUpperCase() + s.name.slice(1) + '().'})),
     'Public API': (r.publics || []).map(p => ({key: 'public-' + p.name, title: p.name, method: 'POST', path: '/public/' + r.name + '/' + p.name, root: true, noAuth: true, body: p.body, anyMethod: true,
       description: p.description,
       example: p.response ?? '// tidak terdeteksi: definisikan $response = [...] atau return [...] di public_' + p.name + '()',
@@ -180,14 +196,13 @@ const PARAMS = [
   ['notin', 'id:1,2,3', 'Kecualikan nilai kolom (kolom:v1,v2)', 'list'],
   ['group_by', 'this.status', 'GROUP BY mentah', 'list'],
   ['simplest', 'true', 'Paginasi ringan tanpa total/last_page (read: tanpa join & scopes)', 'list read'],
-  ['join', 'false', 'Matikan auto-join relasi (default true)', 'list'],
+  ['join', 'true', 'Join semua relasi parent (default false / $alwaysJoin model); selectfield/searchfield relasi (customer.name) auto-join', 'list read'],
   ['unjoin', 'company,party', 'Lepas join relasi tertentu', 'list'],
   ['selectfield', 'this.id,this.name', 'Pilih kolom yang dikembalikan', 'list read', 1],
   ['addselect', 'this.price*this.qty as total', 'Tambah kolom select mentah', 'list', 1],
   ['addjoin', 'other_table', 'Tambah join', 'list read', 1],
   ['where', "this.status='active'", 'WHERE mentah (berbahaya)', 'list', 1],
   ['transform', 'false', 'Lewati transformRowData model', 'list read'],
-  ['api_version', '2', 'Format nested hasil join', 'list read'],
 ];
 function paramsTable(r, on){
   // hanya param di allowedParams + allowedDangerousParams model (override CustomModel / default ModelTrait)
@@ -336,7 +351,7 @@ function show(i, g, key){
     ${e.description ? `<p style="margin:-4px 0 12px 0; font-size:13px; color:#a3b8cc;">${esc(e.description)}</p>` : ''}
     <div class="path"><span class="m ${e.method}" id="mb">${e.method}</span> ${e.root ? '' : '/' + esc(SPEC.prefix)}${esc(e.path)}</div>
     ${r.details.length ? `<div class="muted">Details: ${r.details.map(esc).join(', ')}</div>` : ''}
-    ${e.params ? paramsTable(r, e.params) : ''}
+    ${e.params ? paramsTable(e.paramSrc || r, e.params) : ''}
     ${e.note ? `<div class="muted">${e.note}</div>` : ''}
     <div class="cols"><div>
       ${e.anyMethod ? `<label>Method</label><select class="in" id="method">${['POST','GET'].map(m => `<option>${m}</option>`).join('')}</select>` : ''}

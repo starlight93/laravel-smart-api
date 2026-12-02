@@ -63,6 +63,15 @@ class EditorServiceProvider extends ServiceProvider{
             require __DIR__.'/routesEditor.php';
         });
         
+        // MCP editor: auth cukup token developer (Bearer), tanpa EDITOR_PASSWORD
+        $this->app->router->group([
+            'namespace' => $namespace,
+            'prefix' => 'laradev',
+            'middleware' => \Starlight93\LaravelSmartApi\Http\Middleware\McpMiddleware::class
+        ], function () {
+            $this->app->router->match(['GET', 'POST', 'DELETE'], '/mcp', 'McpController@handle');
+        });
+
         $this->app->router->group([
             'namespace' => $namespace,
             'prefix' => 'docs'

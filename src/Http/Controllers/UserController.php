@@ -63,7 +63,7 @@ class UserController extends Controller
         $currentUser = Api::guard()->user();
         // $expiration = Carbon::createFromTimestamp(auth()->payload()->get('exp'))->format('i');
         // $currentUser->expires_in_hours = $expiration;
-        if( env("API_RESPONSE_FINALIZER") ){
+        if( env("RESPONSE_FINALIZER") ){
             list($className, $method)= explode(".", env("RESPONSE_FINALIZER"));
             $class = Api::getCore( $className );
             $currentUser = $class->$method( $currentUser->toArray(), 'user' );
