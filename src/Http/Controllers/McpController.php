@@ -72,7 +72,7 @@ class McpController extends Controller
         return [
             'protocolVersion' => in_array($asked, self::VERSIONS, true) ? $asked : self::VERSIONS[0],
             'capabilities'    => ['tools' => ['listChanged' => false]],
-            'serverInfo'      => ['name' => 'laradev-editor', 'title' => config('app.name').' editor', 'version' => '1.0.0'],
+            'serverInfo'      => ['name' => 'laradev-editor', 'title' => EditorTools::appName().' editor (laravel-smart-api)', 'version' => '1.0.0'],
             'instructions'    => EditorTools::instructions(),
         ];
     }

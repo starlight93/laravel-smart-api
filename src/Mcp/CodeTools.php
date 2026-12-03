@@ -99,7 +99,7 @@ class CodeTools
             ],
             'patch_urgent' => [
                 'roles' => EditorTools::BACK,
-                'description' => 'Patch darurat file source di luar tool editor (controller, route, config, vendor, dll). Tahap 1 tanpa confirm_token = preview diff + token, belum ditulis. WAJIB tampilkan diff ke user dan tunggu persetujuan eksplisit; baru panggil ulang dengan argumen sama + confirm_token. Ganti old_string (harus unik kecuali replace_all) dengan new_string; old_string kosong = buat file baru. File lama di-backup, PHP dicek php -l.',
+                'description' => 'Patch darurat file source di luar tool editor (controller, route, config, vendor, dll). Tahap 1 tanpa confirm_token = preview diff + token, belum ditulis. WAJIB tampilkan diff ke user dan tunggu persetujuan eksplisit; baru panggil ulang dengan argumen sama + confirm_token. Ganti old_string (harus unik kecuali replace_all) dengan new_string; old_string kosong = buat file baru. File lama di-backup, PHP dicek php -l.'.EditorTools::LARAVEL_STYLE,
                 'props' => [
                     'path'          => ['type' => 'string'],
                     'old_string'    => ['type' => 'string'],

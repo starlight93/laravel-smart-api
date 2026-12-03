@@ -22,23 +22,41 @@ class EditorTools
 
     const MAX_TEXT = 100000; // batas output tool MCP di client ~25k token
 
+    // pengingat di tool penulis PHP, aturan lengkapnya di instructions
+    const LARAVEL_STYLE = ' Kode PHP: performa & hemat resource dulu, lalu Laravel-style; tanpa abstraksi berlebih.';
+
     private ?EditorController $editor = null;
     private ?array $specs = null;
+
+    // APP_NAME sering dibiarkan default "Laravel", fallback ke nama folder project
+    public static function appName(): string
+    {
+        $name = trim((string) config('app.name'));
+        return $name === '' || strcasecmp($name, 'Laravel') === 0 ? basename(base_path()) : $name;
+    }
 
     public static function instructions(): string
     {
         $docs = DocsTools::index();
+        $list = array_map(fn($f, $t) => $t ? "$f ($t)" : $f, array_keys($docs), $docs);
+        // daftar docs di akhir & dibatasi agar instructions inti tidak ikut terpotong client
+        $more = count($list) > 20 ? ' +'.(count($list) - 20).' lainnya' : '';
         $docsLine = 'Rules/catatan project ada di '.DocsTools::dir().'/*.md'
-            .($docs ? ': '.implode(', ', array_map(fn($f, $t) => $t ? "$f ($t)" : $f, array_keys($docs), $docs)) : ' (belum ada)')
+            .($list ? ': '.implode(', ', array_slice($list, 0, 20)).$more : ' (belum ada)')
             .'. Baca dengan docs_read sebelum mengubah kode; setiap rule/keputusan/konvensi baru dari user catat dengan docs_write.';
         return implode("\n", [
-            $docsLine,
-            'Editor laravel-smart-api ('.config('app.name').'). Role token: '.config('devrole').'.',
+            'MCP editor untuk project "'.self::appName().'": backend REST API berbasis Laravel + package laravel-smart-api (CRUD otomatis dari migration + CustomModel).',
+            'Semua pekerjaan di project ini (tabel/migration, model, test, js/blade/core, query DB, log error) kerjakan lewat tool server ini, jangan edit file tersebut langsung atau jalankan artisan sendiri.',
+            'patch_urgent hanya untuk file di luar tool editor dan WAJIB disetujui user setelah melihat preview diff.',
+            'Role token: '.config('devrole').'.',
+            'Laravel-style first (menulis & merekomendasikan kode): pakai fitur Laravel/smart-api yang sudah ada sebelum native PHP. Eloquent/Query Builder (bukan PDO/SQL string), Collection (bukan loop array_*), Str/Arr, Carbon/now() (bukan date/strtotime), Validator, Http (bukan curl), Storage/File, Log, Cache, DB::transaction, config() (bukan env() di luar config). Native PHP hanya bila Laravel tidak menyediakan, sebutkan alasannya.',
+            'User selalu memilih kode berperforma tinggi & hemat resource daripada pattern ribet berdalih maintainable: tanpa layer abstraksi yang tidak perlu (repository/service/DTO/interface untuk satu pemakaian), kode langsung & ringkas. Bila bentrok, performa > Laravel-style: Query Builder daripada Eloquent untuk baca data besar, array native di hot loop.',
+            'Query: select kolom yang dipakai saja (bukan *), cegah N+1 (eager load/join), agregasi & filter di DB bukan di PHP, manfaatkan index (cek db_schema, EXPLAIN via db_query), chunk/lazy/cursor untuk data besar, bulk insert/update daripada query per baris, hindari query di dalam loop.',
             'Lokasi: migration database/migrations/projects/0_0_0_0_{table}.php, alter database/migrations/alters/0_0_0_0_{table}.php, CustomModel app/Models/CustomModels/{table}.php, test tests/Feature/{Table}Test.php, js resources/js/projects, blade resources/views/projects, core app/Cores.',
             'Tabel baru: migration_create -> migration_write -> migrate(up) -> model_generate (sekali, buat CustomModel) -> model_read/model_write -> test_write -> test_run.',
             'Tabel berisi data: ubah lewat alter_write -> migrate(mode=alter); migrate up/down = DROP tabel.',
             'Analisa: project_overview, db_schema, db_query (read-only), code_search/code_definition/code_outline/code_read, log_errors.',
-            'patch_urgent hanya untuk file di luar tool editor dan WAJIB disetujui user setelah melihat preview diff.',
+            $docsLine,
         ]);
     }
 
@@ -294,7 +312,7 @@ class EditorTools
             ],
             'model_write' => [
                 'roles' => self::BACK,
-                'description' => 'Simpan CustomModel (dicek php -l dulu, gagal = tidak tersimpan).',
+                'description' => 'Simpan CustomModel (dicek php -l dulu, gagal = tidak tersimpan).'.self::LARAVEL_STYLE,
                 'props' => ['table' => $table, 'text' => $text],
                 'required' => ['table', 'text'],
                 'annotations' => $write,
@@ -312,7 +330,7 @@ class EditorTools
             ],
             'alter_write' => [
                 'roles' => self::BACK,
-                'description' => 'Simpan file alter (jalankan via migrate mode=alter).',
+                'description' => 'Simpan file alter (jalankan via migrate mode=alter).'.self::LARAVEL_STYLE,
                 'props' => ['table' => $table, 'text' => $text],
                 'required' => ['table', 'text'],
                 'annotations' => $write,
@@ -328,7 +346,7 @@ class EditorTools
             ],
             'test_write' => [
                 'roles' => self::BACK,
-                'description' => 'Simpan feature test tabel.',
+                'description' => 'Simpan feature test tabel.'.self::LARAVEL_STYLE,
                 'props' => ['table' => $table, 'text' => $text],
                 'required' => ['table', 'text'],
                 'annotations' => $write,
@@ -408,7 +426,7 @@ class EditorTools
             ],
             'file_write' => [
                 'roles' => self::FRONT,
-                'description' => 'Simpan file editor js/blade/core (isi lengkap). Daftar file ada di project_overview.',
+                'description' => 'Simpan file editor js/blade/core (isi lengkap). Daftar file ada di project_overview.'.self::LARAVEL_STYLE,
                 'props' => ['kind' => ['type' => 'string', 'enum' => ['js', 'blade', 'core']], 'name' => ['type' => 'string'], 'text' => $text],
                 'required' => ['kind', 'name', 'text'],
                 'annotations' => $write,
