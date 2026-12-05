@@ -6,11 +6,11 @@ use Carbon\Carbon;
 use Starlight93\LaravelSmartApi\Models\User;
 use Illuminate\Http\Request;
 use App\Http\Controllers\Controller;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Cache;
 use Starlight93\LaravelSmartApi\Helpers\ApiFunc as Api;
-use Validator;
+use Illuminate\Support\Facades\Validator;
 
 class UserController extends Controller
 {
@@ -26,9 +26,9 @@ class UserController extends Controller
         ], 401);
         
         try{
-            if( !($token = auth()->attempt( $credentials )) ) throw new \Exception();
+            if( !($issued = Api::issueToken( $credentials )) ) throw new \Exception();
+            [$token, $user] = $issued;
             $email_verified = env('EMAIL_VERIFIED', false);
-            $user = auth()->user();
             if( ($userActiveLogic = config('api.user_active_when')) ){
                 $userActiveLogicArr = explode(":", $userActiveLogic );
                 $column = $userActiveLogicArr[0];
@@ -45,14 +45,14 @@ class UserController extends Controller
         return response()->json([
             'access_token' => $token,
             'token_type' => 'bearer',
-            'expires_in_mins' => config('jwt.ttl'),
+            'expires_in_mins' => Api::tokenTtlMinutes(),
             'data'=> $user
         ]);
     }
 
     public function logout(Request $request)
     {
-        auth()->logout(true);;
+        Api::revokeToken();
         return response()->json([
             'message' => 'Successfully logged out'
         ]);
@@ -60,10 +60,10 @@ class UserController extends Controller
 
     public function user(Request $request)
     {
-        $currentUser = auth()->user();
+        $currentUser = Api::guard()->user();
         // $expiration = Carbon::createFromTimestamp(auth()->payload()->get('exp'))->format('i');
         // $currentUser->expires_in_hours = $expiration;
-        if( env("API_RESPONSE_FINALIZER") ){
+        if( env("RESPONSE_FINALIZER") ){
             list($className, $method)= explode(".", env("RESPONSE_FINALIZER"));
             $class = Api::getCore( $className );
             $currentUser = $class->$method( $currentUser->toArray(), 'user' );
@@ -80,7 +80,7 @@ class UserController extends Controller
 
         if ($validator->fails()) return response()->json($validator->errors(),422);
 
-        $currentUser = auth()->user();
+        $currentUser = Api::guard()->user();
         
         if ( Hash::check($request->current_password, $currentUser->password) ) {
             $currentUser->update([
@@ -99,7 +99,7 @@ class UserController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'name' => 'required|string',
-            'email' => 'required|string|email|unique:default_users',
+            'email' => 'required|string|email|unique:'.config('api.user_table'),
             'password' => 'required|string|confirmed'
         ]);
         if ($validator->fails()) {
@@ -143,7 +143,7 @@ class UserController extends Controller
             return response()->json($validator->errors(),422);
         }
         
-        $user = User::find(Auth::user()->id);
+        $user = Api::guard()->user();
         $password = $request->password;
 
         if (Hash::check( base64_decode($request->password) , $user->password)) {
@@ -165,9 +165,11 @@ class UserController extends Controller
         if( !$user ){
             return response()->json(['message'=>'user tidak ditemukan'], 401);
         }
-        $token = random_str_cache(25, 600, $request->email, [1,2,3,4,5,6,7,8,9,0,'a','b','c','d','e','f','g','h','i','j','k','l','m','n','o','p','q','r','s','t','u','v','w','x','y','z']);
+        // token reset 10 menit (helper random_str_cache() lama tak pernah ada)
+        $token = Str::lower(Str::random(25));
+        Cache::put("reset_password:$token", $request->email, 600);
 
-        $res = SendEmail($request->email, env('APP_NAME').': Link Reset Password', 
+        $res = Api::SendEmail($request->email, env('APP_NAME').': Link Reset Password', 
             "Hai $user->name, Click link $request->callback?token=$token untuk reset password anda. <br/>"
             ."<i>Link ini berlaku hanya 10 menit sejak email ini dikirimkan<br/>"
             ."Abaikan jika anda tidak merasa ingin melakukan reset password</i>"
@@ -179,7 +181,7 @@ class UserController extends Controller
     }
     
     public function ResetPasswordTokenVerify( Request $request, $token ){
-        $account = get_random_str_cache( $token, $isPull=false );
+        $account = Cache::get("reset_password:$token");
         if( !$account ){
             return response()->json([
                 'message'=>"Maaf token tidak dikenali atau mungkin telah expired"
@@ -201,7 +203,7 @@ class UserController extends Controller
             return response()->json($validator->errors(),422);
         }
         
-        $account = get_random_str_cache( $request->token, $isPull=false );
+        $account = Cache::get("reset_password:$request->token");
         if( !$account ){
             return response()->json([
                 'message'=>"Maaf token tidak dikenali atau mungkin telah expired"

@@ -6,10 +6,9 @@ use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
-use Illuminate\support\Facades\Auth;
-use Validator;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Validator;
 use Starlight93\LaravelSmartApi\Helpers\Cryptor;
-use Starlight93\LaravelSmartApi\Helpers\Logger;
 use App\Http\Controllers\Controller;
 use Starlight93\LaravelSmartApi\Helpers\ApiFunc as Api;
 use Illuminate\Support\Str;
@@ -154,7 +153,7 @@ class ApiController extends Controller
         if( !class_exists( $modelCandidate ) ){
             if( env('MODEL_RESOLVER') ){
                 $resolvers = explode( ".", env('MODEL_RESOLVER') );
-                $classResolver = getCore( $resolvers[0] ) ?? Api::getCustom( $resolvers[0] );
+                $classResolver = Api::getCore( $resolvers[0] ) ?? Api::getCustom( $resolvers[0] );
                 $funcResolver = $resolvers[1];
                 if( method_exists($classResolver,$funcResolver)){
                     $realModelName = $classResolver->$funcResolver( $modelName );
@@ -264,9 +263,22 @@ class ApiController extends Controller
         
         $arrayValidation    = $model->$operationValidator();
 
+        // PATCH: hanya kolom di enablePatchColumns (kosong = PATCH ditolak)
+        if( $this->isPatch && $modelName === $this->parentModelName ){
+            $patchCols = (array)@$model->enablePatchColumns;
+            $illegal = array_values(array_diff(array_keys((array)$data), $patchCols));
+            if( !$patchCols || $illegal ){
+                abort(422, json_encode([
+                    'message'=>$patchCols ? "PATCH hanya boleh kolom: ".implode(', ', $patchCols) : "PATCH tidak diizinkan: no column available to be patched",
+                    'errors'=>array_map(fn($c)=>"$c tidak boleh di-PATCH", $illegal),
+                    'resource'=>$modelName
+                ]));
+            }
+        }
+
         if( $this->isPatch ){
             $arrayValidation = array_filter($arrayValidation, function($key){
-                return req($key) ? true : false;
+                return Api::req($key) ? true : false;
             }, ARRAY_FILTER_USE_KEY);
         }
 
@@ -317,6 +329,18 @@ class ApiController extends Controller
             foreach( $additionalData as $key => $dt ){
                 //  don't use this
                 // $autoValidators[$key] = "forbidden";
+            }
+        }
+
+        // hook createRules/updateRules: terima rules default (auto + manual) sekali, rule baru masuk pass manual
+        $rulesHook = $operation."Rules";
+        if( method_exists($model, $rulesHook) ){
+            $autoValidators  = $autoValidators ?? [];
+            $merged          = $model->$rulesHook( array_merge($autoValidators, $arrayValidation) );
+            $autoValidators  = array_intersect_key($merged, $autoValidators);
+            $arrayValidation = array_diff_key($merged, $autoValidators);
+            if( $this->isPatch ){
+                $arrayValidation = array_filter($arrayValidation, fn($key) => Api::req($key) ? true : false, ARRAY_FILTER_USE_KEY);
             }
         }
 
@@ -744,7 +768,8 @@ class ApiController extends Controller
             }
 
             $model->createAfter($finalModel, $data, $this->requestMeta, $finalModel->id);
-            $this->operationId=$finalModel->id;
+            // pgsql PDO kadang balikin bigint sbg string; uuid/string tetap apa adanya
+            $this->operationId = is_numeric($finalModel->id) ? (int)$finalModel->id : $finalModel->id;
             $this->success[] = "SUCCESS: data created in ".$model->getTable()." new id: $finalModel->id";
             foreach( $data as $key => $value ){
                 if(is_array($value) && count($value)>0 && $this->checkDetailExist($key, $detailsArray) ){    
@@ -781,7 +806,7 @@ class ApiController extends Controller
             return [
                 "status"=> "Data has been created successfully",
                 "model" => $modelName,
-                "id"    => $finalModel->id
+                "id"    => is_numeric($finalModel->id) ? (int)$finalModel->id : $finalModel->id
             ];
         }
         $model = null;   
@@ -806,7 +831,7 @@ class ApiController extends Controller
             ];
             if( env("RESPONSE_FINALIZER") ){
                 $funcArr = explode(".", env("RESPONSE_FINALIZER"));
-                $class = getCore($funcArr[0]) ?? Api::getCustom($funcArr[0]);
+                $class = Api::getCore($funcArr[0]) ?? Api::getCustom($funcArr[0]);
                 $func = $funcArr[1];
                 $data = $class->$func( $data, $modelName );
             }
@@ -833,7 +858,7 @@ class ApiController extends Controller
             ];
             if( env("RESPONSE_FINALIZER") ){
                 $funcArr = explode(".", env("RESPONSE_FINALIZER"));
-                $class = getCore($funcArr[0]) ?? Api::getCustom($funcArr[0]);
+                $class = Api::getCore($funcArr[0]) ?? Api::getCustom($funcArr[0]);
                 $func = $funcArr[1];
                 $data = $class->$func( $data, $modelName );
             }
@@ -1243,12 +1268,12 @@ class ApiController extends Controller
                 return response()->json($responses,200);
             }else{
                 DB::rollback();
-                Logger::store($e);
+                // $e tidak pernah ada di scope ini (bukan catch) -> pakai errors operasi
                 return response()->json([
                     "message"    => Str::title($this->operation)." Data gagal",
                     // "warning"   => $this->messages, 
                     "success"   => $this->success, 
-                    "errors"  => $e->getMessage().(env("APP_DEBUG",false)?" => file: ".$e->getLine().". line: ".$e->getLine():""),
+                    "errors"  => $this->errors,
                     // "request"   => $this->requestData,
                     "id"        => $this->operationId,
                     "processed_time"=>round(microtime(true)-config("start_time"),5)

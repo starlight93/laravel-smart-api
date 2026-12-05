@@ -8,6 +8,8 @@ use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Auth;
+use Carbon\Carbon;
 
 //  Digunakan untuk custom Logging
 class Logger
@@ -36,7 +38,7 @@ class Logger
             'url_frontend'=> app()->request->header('URLORIGIN'),
             'user_ip'=> app()->request->ip(),
             'modul' => self::getFrontendModul(),
-            'username' => \Auth::check()?\Auth::user()->username:null,
+            'username' => Auth::check()?Auth::user()->username:null,
             'payload' => json_encode(app()->request->all()),
             'exception_code' => $err->getCode(),
             /**
@@ -48,7 +50,7 @@ class Logger
             'line'=> $err->getLine(),
             'method'=> app()->request->method(),
             'type' => $type,
-            'created_at'=>\Carbon::now()
+            'created_at'=>Carbon::now()
         ]);
 
         $cacheTraceTime = env('ERROR_TRACE_CACHE_SECONDS');
@@ -85,7 +87,7 @@ class Logger
             DB::table('default_error_logs')->where('id', $log->id)
                 ->update([
                     'developer_note'=> $log->developer_note." (CLEARED BY SYSTEM)",
-                    'updated_at'=>\Carbon::now()
+                    'updated_at'=>Carbon::now()
                 ]);
         }
 
@@ -99,12 +101,10 @@ class Logger
         
         if( $mailto ){
             try{
-                $defaultConfig = include config_path("mail.php");
-                configEmail( env('MAIL_FROM_NAME'), (object)$defaultConfig ); // Resetting email to default config (.env)
-                $res = SendEmail(
+                // ponytail: configEmail() tak pernah ada; SendEmail pakai config mail default (.env)
+                $res = ApiFunc::SendEmail(
                     $mailto,"#$id BUG ERP $modul",
-                    "<p>Type: {$data['type']}</p><p>Accessed URL: {$data['url']}</p><p>Message: {$data['error_log']}</p><p>File: {$data['file']}</p><p>Line: {$data['line']}</p>",
-                    $silent=false
+                    "<p>Type: {$data['type']}</p><p>Accessed URL: {$data['url']}</p><p>Message: {$data['error_log']}</p><p>File: {$data['file']}</p><p>Line: {$data['line']}</p>"
                 );
                 if($res && gettype($res)=='boolean'){
                     DB::table('default_error_logs')->where('id', $id)->update([

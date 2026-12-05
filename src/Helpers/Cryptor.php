@@ -3,7 +3,7 @@
 namespace Starlight93\LaravelSmartApi\Helpers;
 
 use Illuminate\Support\Str;
-use Illuminate\support\Facades\Auth;
+use Illuminate\Support\Facades\Auth;
 
 /**
  * Class untuk simple generate decrypt dan encryption

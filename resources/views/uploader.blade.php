@@ -90,13 +90,15 @@
                     <th v-for="(item, index) in headersQuery" style="border: 1px solid black;" class="bg-dark">
                         <input class='form-input' type='text' placeholder='queryAll' v-model="headersQuery[index]" @input="query(index)">
                     </th>
+                    <th class="bg-dark" style="border: 1px solid black;"></th>
                     </thead>
                     <thead>
                     <th style="width:3.5em;position:fixed;left:0px;">
                     </th>
                     <th v-for="(item, index) in headers" style="border: 1px solid black;" :class="headersRequired.includes(item)?'bg-danger':(headersOriginal.includes(item)?'bg-success':'')">
-                        {{item}}
+                        {{item}} <span style="cursor:pointer;color:#dc3545;background:white;padding:0 4px;border-radius:3px;font-weight:bold;float:right;margin-left:5px;" @click="removeColumn(index)" title="Hapus kolom ini">×</span>
                     </th>
+                    <th style="border: 1px solid black; cursor:pointer;" class="bg-primary text-white text-center" @click="addColumn" title="Tambah kolom baru">+</th>
                     </thead>
                     <tbody>
                         <tr v-for="(item, index) in bodyArray" v-if="index <= 99">
@@ -107,6 +109,7 @@
                                 {{itemChild}}
                                 <!-- <input class='form-input' type='text' dalue="itemChild" v-model="bodyArray[index][indexChild]" @input="bodyJson[index][headers[indexChild]]=bodyArray[index][indexChild]"> -->
                             </td>
+                            <td style="border: 1px solid black;"></td>
                         </tr>
                         <tr style="margin-top:10px;" v-if="bodyArray.length>98">
                             <td style="width:5em;">
@@ -116,6 +119,7 @@
                                 {{itemChild}}
                                 <!-- <input class='form-input' type='text' dalue="itemChild" v-model="bodyArray[index][indexChild]" @input="bodyJson[index][headers[indexChild]]=bodyArray[index][indexChild]"> -->
                             </td>
+                            <td style="border: 1px solid black;"></td>
                         </tr>
                     </tbody>
                 </table>
@@ -184,6 +188,51 @@ var app = new Vue({
 
     },
     methods: {
+        updateInternalData(){
+            let newBodyJson = [];
+            this.bodyArray.forEach(dt => {
+                let newData = {};
+                dt.forEach((dtCol, i) => {
+                    newData[this.headers[i]] = dtCol;
+                });
+                newBodyJson.push(newData);
+            });
+            this.bodyJson = newBodyJson;
+            this.key++;
+            
+            // Rebuild excelValue
+            let str = this.headers.join("\t") + "\n";
+            this.bodyArray.forEach(dt => {
+                str += dt.join("\t") + "\n";
+            });
+            this.excelValue = str.trim();
+        },
+        addColumn(){
+            let colName = prompt('Nama kolom baru:');
+            if(colName){
+                colName = colName.trim().toLowerCase();
+                if(this.headers.includes(colName)){
+                    alert('Kolom sudah ada!');
+                    return;
+                }
+                this.headers.push(colName);
+                this.headersQuery.push('');
+                this.bodyArray.forEach(row => {
+                    row.push('');
+                });
+                this.updateInternalData();
+            }
+        },
+        removeColumn(index){
+            if(confirm('Hapus kolom ' + this.headers[index] + '?')){
+                this.headers.splice(index, 1);
+                this.headersQuery.splice(index, 1);
+                this.bodyArray.forEach(row => {
+                    row.splice(index, 1);
+                });
+                this.updateInternalData();
+            }
+        },
         copyToClipboard(){
             let str = "";
             str+=this.headers.join("\t");

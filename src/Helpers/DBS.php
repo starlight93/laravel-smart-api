@@ -1,7 +1,7 @@
 <?php
 namespace Starlight93\LaravelSmartApi\Helpers;
 use Illuminate\Support\Str;
-use Illuminate\SUpport\Facades\DB;
+use Illuminate\Support\Facades\DB;
 use Staudenmeir\LaravelCte\Query\Builder;
 use Starlight93\LaravelSmartApi\Helpers\EditorFunc as Ed;
 

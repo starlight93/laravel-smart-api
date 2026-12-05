@@ -17,9 +17,10 @@ use Starlight93\LaravelSmartApi\Helpers\EditorFunc as Ed;
 use Starlight93\LaravelSmartApi\Helpers\ApiFunc as Api;
 use App\Http\Controllers\Controller;
 use DateTime;
-use Validator;
+use Illuminate\Support\Facades\Validator;
 use Exception;
 use Carbon\Carbon;
+use Illuminate\Database\QueryException;
 
 class EditorController extends Controller
 {
@@ -85,13 +86,13 @@ class EditorController extends Controller
                 // driver,host,port,username,password,database
                 $connection = $request->all();
                 if($request->driver=="pgsql" && !isset($request->database) ){                
-                    $connection->database = "postgres";
+                    $connection['database'] = "postgres";
                 }
                 $conn = $this->getConnection($connection);
                 $dbname = $conn->getDatabaseName();
-                $conn=$conn->getDoctrineSchemaManager();
+                $conn=Ed::schemaManager($conn);
             }else{
-                $conn=DB::getDoctrineSchemaManager();
+                $conn=Ed::schemaManager();
                 $dbname = DB::getDatabaseName();
             }
         } catch (Exception $e) {
@@ -107,10 +108,10 @@ class EditorController extends Controller
             if($connection!=null){
                 $dbname = $connection['database'];
                 $conn = $this->getConnection($connection);
-                $conn=$conn->getDoctrineSchemaManager();
+                $conn=Ed::schemaManager($conn);
             }else{
                 $dbname = env("DB_DATABASE","");
-                $conn=DB::getDoctrineSchemaManager();
+                $conn=Ed::schemaManager();
             }
         } catch (Exception $e) {
             try {
@@ -134,7 +135,7 @@ class EditorController extends Controller
                     }
                     $conn = $this->getConnection($default);
                 }
-                $conn=$conn->getDoctrineSchemaManager();
+                $conn=Ed::serverSchemaManager($conn);
                 $conn->createDatabase($dbname);
                 return response()->json("database $dbname created successfully");
             }catch(Exception $e2){
@@ -176,6 +177,117 @@ class EditorController extends Controller
         return File::get( Ed::lib_path("templates/$template.stub") );
     }
 
+    private function preferredSchemas(): array
+    {
+        $cfg = DB::connection()->getConfig();
+        $raw = $cfg['search_path'] ?? $cfg['schema'] ?? 'public';
+        $list = is_array($raw) ? $raw : explode(',', (string) $raw);
+        $schemas = array_values(array_filter(array_map(fn($s) => trim($s, " \t\n\r\0\x0B\"'"), $list)));
+        if( !in_array('public', $schemas, true) ){
+            $schemas[] = 'public';
+        }
+        return $schemas;
+    }
+
+    // cari tabel/view DB, nama polos atau schema.table (prioritas ikut search_path)
+    private function findDbObject(string $name): ?array
+    {
+        $hasSchema = str_contains($name, '.');
+        $preferred = $this->preferredSchemas();
+
+        $pick = function(array $items, string $type) use ($name, $hasSchema, $preferred): ?array {
+            $best = null;
+            $bestRank = PHP_INT_MAX;
+            foreach( $items as $item ){
+                $schema = $item['schema'] ?? null;
+                if( $hasSchema ){
+                    $full = $schema ? "$schema.{$item['name']}" : $item['name'];
+                    if( $full === $name ){
+                        return ['type' => $type] + $item;
+                    }
+                    continue;
+                }
+                if( $item['name'] !== $name ){
+                    continue;
+                }
+                $rank = $schema !== null ? array_search($schema, $preferred, true) : false;
+                $rank = $rank === false ? PHP_INT_MAX - 1 : $rank;
+                if( $best === null || $rank < $bestRank ){
+                    $best = ['type' => $type] + $item;
+                    $bestRank = $rank;
+                    if( $rank === 0 ){
+                        break;
+                    }
+                }
+            }
+            return $best;
+        };
+
+        return $pick(Schema::getTables(), 'table') ?? $pick(Schema::getViews(), 'view');
+    }
+
+    private function tableMetaCacheKey(string $table): string
+    {
+        $conn = DB::getDefaultConnection();
+        return "laradev:table-meta:$conn:$table";
+    }
+
+    private function forgetTableMetaCache(?string $table = null): void
+    {
+        if( !$table ){
+            return;
+        }
+        Cache::forget($this->tableMetaCacheKey($table));
+        if( str_contains($table, '.') ){
+            Cache::forget($this->tableMetaCacheKey(last(explode('.', $table))));
+        }
+    }
+
+    // GeneratedModel kalau ada, kalau belum baca DB live (cache 10 menit)
+    private function resolveTableMeta(string $table, bool $fresh = false): ?array
+    {
+        if( $model = Ed::getBasic($table) ){
+            return [
+                'table'   => $model->getTable(),
+                'columns' => array_values((array) ($model->columns ?? [])),
+                'cached'  => false,
+            ];
+        }
+
+        $cacheKey = $this->tableMetaCacheKey($table);
+        if( $fresh ){
+            Cache::forget($cacheKey);
+        }elseif( is_array($cached = Cache::get($cacheKey)) && !empty($cached['table']) && !empty($cached['columns']) ){
+            return $cached + ['cached' => true];
+        }
+
+        if( !($obj = $this->findDbObject($table)) ){
+            return null;
+        }
+
+        $schema = $obj['schema'] ?? null;
+        if( DB::getDriverName() === 'pgsql' ){
+            $fullTable = $schema ? "$schema.{$obj['name']}" : $obj['name'];
+        }else{
+            $fullTable = ($schema && !in_array($schema, ['public', 'main', DB::getDatabaseName()], true))
+                ? "$schema.{$obj['name']}"
+                : $obj['name'];
+        }
+
+        $columns = array_column(Schema::getColumns($fullTable), 'name');
+        if( !$columns ){
+            return null;
+        }
+
+        $meta = [
+            'table'   => $fullTable,
+            'columns' => $columns,
+        ];
+        Cache::put($cacheKey, $meta, now()->addMinutes(10));
+
+        return $meta + ['cached' => false];
+    }
+
     private function getAlterFile()
     {
         $template = "migrationAlter";
@@ -185,8 +297,7 @@ class EditorController extends Controller
     private function getFullTables($toModel=false,$tableKhusus=null)
     {
         try{
-            $schemaManager = DB::getDoctrineSchemaManager();
-            $schemaManager->getDatabasePlatform()->registerDoctrineTypeMapping('enum', 'string');
+            $schemaManager = Ed::schemaManager();
             $data = $schemaManager->listTableNames();
             $tables = [];
             $fks = [];
@@ -202,15 +313,29 @@ class EditorController extends Controller
                 $unique = [];
                 $rawForeignKeys = $table->getForeignKeys();
                 $indexes = $table->getIndexes();
+                // FK fisik + comment fk/src di kolom yg sama digabung, kalau dobel GeneratedModel kena "Cannot redeclare"
+                $fkParents = [];
+                $addFk = function(array $fktemp) use (&$foreignKeys, &$fkParents) {
+                    $col = $fktemp['child_column'];
+                    // nama parent bisa beda format (public.x vs x), tetap daftarkan semua seperti sebelumnya
+                    $fkParents[$col][$fktemp['parent']] = true;
+                    if( !isset($foreignKeys[$col]) ){
+                        $foreignKeys[$col] = $fktemp;
+                        return;
+                    }
+                    $old = $foreignKeys[$col];
+                    $foreignKeys[$col] = array_merge($old, [
+                        'cascade'  => $fktemp['cascade'],
+                        'real'     => $old['real'] || $fktemp['real'],
+                        'physical' => $old['physical'] || $fktemp['physical'],
+                    ]);
+                };
                 foreach ($rawForeignKeys as $fk) {
-                    $fktemp= [
+                    $addFk([
                         "child"=> $fk->getLocalTableName(), "child_column"=>implode($fk->getLocalColumns()),
                         "parent"=> $fk->getForeignTableName(), "parent_column"=>implode($fk->getForeignColumns()), "cascade"=>true,
                         "real"=>false, "physical"=>true
-                    ];
-                    $foreignKeys[]=$fktemp;
-                    $fks[$fk->getForeignTableName()][] = $fktemp;
-                    $cds[$fk->getLocalTableName()][]   = $fktemp;
+                    ]);
                 }
                 $columns = [];
                 $columnNames = [];
@@ -250,9 +375,7 @@ class EditorController extends Controller
                                     "parent"=> str_replace(".".end($arrayFK),"",$fk), "parent_column"=>end($arrayFK), "cascade"=>true,
                                     "real" => true, "physical"=>false
                                 ];
-                                $foreignKeys[]=$fktemp;
-                                $fks[ str_replace(".".end($arrayFK),"",$fk)][] = $fktemp;
-                                $cds[ $table->getName() ][]   = $fktemp;
+                                $addFk($fktemp);
                                 $column->setUnsigned(true);
                             }
                         }
@@ -265,9 +388,7 @@ class EditorController extends Controller
                                     "parent"=> str_replace(".".end($arrayFK),"",$fk), "parent_column"=> end($arrayFK), "cascade"=>false,
                                     "real" =>false, "physical"=>false
                                 ];
-                                $foreignKeys[] = $fktemp;
-                                $fks[ str_replace(".".end($arrayFK),"",$fk)][] = $fktemp;
-                                $cds[ $table->getName() ][]   = $fktemp;
+                                $addFk($fktemp);
                                 $column->setUnsigned(true);
                             }
                         }
@@ -311,6 +432,13 @@ class EditorController extends Controller
                         "rules"=>$rule
                     ];
                 }
+                foreach($foreignKeys as $col => $fktemp){
+                    foreach(array_keys($fkParents[$col]) as $parent){
+                        $fks[ $parent ][] = array_merge($fktemp, ['parent'=>$parent]);
+                    }
+                    $cds[ $fktemp['child'] ][]  = $fktemp;
+                }
+                $foreignKeys = array_values($foreignKeys);
                 $fullColumns = $columns;
                 if($toModel){
                     $columns = $columnNames;
@@ -336,7 +464,7 @@ class EditorController extends Controller
                 if( strpos($view->getName(),"pg_catalog.")!==false || strpos($view->getName(),"information_schema.")!==false ){
                     continue;
                 }
-                $columnNames = \Schema::getColumnListing(str_replace('public.','',$view->getName()));
+                $columnNames = Schema::getColumnListing(str_replace('public.','',$view->getName()));
                 $columns     = [];
                 foreach($columnNames as $key => $column){
                     $columns[] = [
@@ -380,19 +508,19 @@ class EditorController extends Controller
     }
 
     public function readDatabases(Request $request){
-        $databases = DB::getDoctrineSchemaManager()->listDatabases();
+        $databases = Ed::serverSchemaManager()->listDatabases();
         return $databases;
     }
 
     public function createDatabase(Request $request)
     {
-        DB::getDoctrineSchemaManager()->createDatabase($request->name);
+        Ed::serverSchemaManager()->createDatabase($request->name);
         return "create database OK";
     }
 
     public function deleteDatabase(Request $request, $databaseName)
     {
-        DB::getDoctrineSchemaManager()->dropDatabase($databaseName);
+        Ed::serverSchemaManager()->dropDatabase($databaseName);
         return "delete database OK";
     }
 
@@ -404,8 +532,7 @@ class EditorController extends Controller
         if($request->has('details') ){
             return $this->getFullTables();
         }
-        $schemaManager = DB::getDoctrineSchemaManager();
-        $schemaManager->getDatabasePlatform()->registerDoctrineTypeMapping('enum', 'string');
+        $schemaManager = Ed::schemaManager();
         $tables = $schemaManager->listTableNames();
         $tableNames = [];
         foreach ($tables as $table) {
@@ -433,12 +560,14 @@ class EditorController extends Controller
             }
             $table->timestamps();
         });
+        $this->forgetTableMetaCache($tableName);
         return "create table OK";
     }
 
     public function deleteTables(Request $request, $tableName)
     {
         Schema::dropIfExists($tableName);
+        $this->forgetTableMetaCache($tableName);
         if($request->has('models')){
             $customModel = "$this->modelsPath/CustomModels/$tableName.php";
             $basicModel = "$this->generatedModelsPath/$tableName.php";
@@ -640,7 +769,8 @@ class EditorController extends Controller
         return "OK";
     }
 
-    public function createModels(Request $request, $tableName=null) {
+    // $explicit=false: dipanggil otomatis (readMigrations/doMigrate) => CustomModel hanya utk tabel di project.models_auto_generated
+    public function createModels(Request $request, $tableName=null, $explicit=true) {
         $this->hasMany = "
     public function __child()
     {
@@ -666,6 +796,8 @@ class EditorController extends Controller
         }
         $dataForJSON = [];
         $tableKhusus = $tableName;
+        // config/project.php: tabel yang Basic(Generated)+CustomModel-nya di-generate otomatis; '*' = semua
+        $auto = (array) config('project.models_auto_generated', []);
         
         foreach($schema['tables'] as $key => $table)
         {
@@ -732,6 +864,7 @@ class EditorController extends Controller
             $detailsChild = [];
             $detailsHeirs = [];
             if(in_array($tableName, array_keys($schema['foreignkeys']) )){
+                $generatedHasMany = [];
                 foreach($schema['foreignkeys'][$tableName] as $fk){
                     $fk=(object)$fk;
                     if($fk->cascade){
@@ -743,6 +876,9 @@ class EditorController extends Controller
                     if( count( explode(".", $fk->child) )>1 ){
                         $fk->child = explode(".", $fk->child)[1];
                     }
+                    // 2 FK dari child yg sama => nama method hasMany sama
+                    if( in_array($fk->child, $generatedHasMany) ) continue;
+                    $generatedHasMany[] = $fk->child;
                     $hasMany.=str_replace([
                         "__child", "__cld_column","__parent_column"
                     ],[
@@ -771,6 +907,10 @@ class EditorController extends Controller
                 // $paste = str_replace("__hasManyThrough","",$paste);
                 // $paste = str_replace("__hasMany","",$paste);
             }
+            $details = array_values(array_unique($details));
+            $heirs = array_values(array_unique($heirs));
+            $detailsChild = array_values(array_unique($detailsChild));
+            $detailsHeirs = array_values(array_unique($detailsHeirs));
             $paste = str_replace("__detailsHeirs", count($detailsHeirs)==0?"[]":'["'.implode('","',$detailsHeirs).'"]' ,$paste);
             $paste = str_replace("__heirs", count($heirs)==0?"[]":'["'.implode('","',$heirs).'"]' ,$paste);
             $paste = str_replace("__detailsChild", count($detailsChild)==0?"[]":'["'.implode('","',$detailsChild).'"]' ,$paste);
@@ -799,7 +939,7 @@ class EditorController extends Controller
                     ],$this->belongsTo);
                 }
                 $paste = str_replace("__belongsTo",$belongsTo,$paste);
-                $paste = str_replace("__joins", '["'.implode('","',$joins).'"]' ,$paste);
+                $paste = str_replace("__joins", '["'.implode('","',array_unique($joins)).'"]' ,$paste);
             }else{
                 $paste = str_replace("__belongsTo","",$paste);
                 $paste = str_replace("__joins", '[]' ,$paste);
@@ -824,10 +964,13 @@ class EditorController extends Controller
                 str_replace(["{","}",'":'],["[","\t]",'"=>'],json_encode($table->uniques, JSON_PRETTY_PRINT))
             ],$paste);
             
-            File::put( "$this->generatedModelsPath/$className.php",$paste);
+            $hasCustom = File::exists( "$this->modelsPath/CustomModels/$className.php" );
+            $wanted = ($explicit && $className===$tableKhusus) || in_array('*', $auto) || in_array($className, $auto);
+            // Basic tetap ditulis utk CustomModel yg sudah ada agar parent class-nya tidak hilang
+            if( $wanted || $hasCustom ) File::put( "$this->generatedModelsPath/$className.php",$paste);
             
-            if( $className!==$tableKhusus && !$request->has('console') ){continue;}
-            if( ($request->has('rewrite_custom') && $request->rewrite_custom=='true') || !File::exists( "$this->modelsPath/CustomModels/$className.php" ) ){
+            if( !$wanted ){continue;}
+            if( ($request->has('rewrite_custom') && $request->rewrite_custom=='true') || !$hasCustom ){
                 File::put( "$this->modelsPath/CustomModels/$className.php",$pasteCustom);
             }
         }
@@ -838,7 +981,7 @@ class EditorController extends Controller
 
     public function mail(Request $request)
     {
-        Mail::to($request->email)->send(new \App\Mails\SendMailable($request->name));        
+        Mail::to($request->email)->send(new \Starlight93\LaravelSmartApi\Mails\SendMailable(env('APP_NAME').': Test Email', "Hai {$request->name}"));        
         return 'Email was sent';
     }
 
@@ -964,8 +1107,7 @@ class EditorController extends Controller
                 return File::get( $migrationPath );
             }else{
                 $data = $this->getDirContents( base_path('database/migrations/projects') );
-                $schemaManager = DB::getDoctrineSchemaManager();
-                $schemaManager->getDatabasePlatform()->registerDoctrineTypeMapping('enum', 'string');
+                $schemaManager = Ed::schemaManager();
                 $tables = $schemaManager->listTableNames();
                 $arrayTables = []; $arrayViews = [];
                 $fk = 0;
@@ -1016,14 +1158,17 @@ class EditorController extends Controller
                     $noMigrationTables = array_filter( $arrayTables, function( $tb ) use( $addedTables ){
                         return !in_array( $tb, $addedTables );
                     });
-                    foreach($noMigrationTables as $tb){
-                        $this->createModels( $req, $tb );
-                        $hasil = Artisan::call('migrate:generate', [
+                    // explicit=false: $tableName diabaikan createModels, cukup sekali (dulu per tabel => lambat/timeout)
+                    if( $noMigrationTables ){
+                        $this->createModels( $req, null, false );
+                        Artisan::call('migrate:generate', [
                             '--path'    => database_path("migrations/projects"),
-                            '--tables'  => $tb,
+                            '--tables'  => implode(',', $noMigrationTables),
                             '--skip-proc'=> true,
                             '--no-interaction'   => true,
                         ]);
+                    }
+                    foreach($noMigrationTables as $tb){
                         // $migrationFiles = array_filter(File::glob(database_path('migrations/projects/*.*')),function($dt)use($tb){
                         //     $regex = "/(\d+)_(\d+)_(\d+)_(\d+)_create_$tb".'_table.php/';
                         //     return preg_match($regex,basename($dt));
@@ -1068,7 +1213,7 @@ class EditorController extends Controller
                 return str_replace([
                     "__class__","__table__",
                 ],[
-                    str_replace("_","", $table), Ed::getBasic($table)->getTable()
+                    str_replace("_","", $table), $this->resolveTableMeta($table)['table'] ?? $table
                 ], $this->getAlterFile());
             }
             return File::get( $alterPath );
@@ -1076,7 +1221,7 @@ class EditorController extends Controller
     }
 
     public function readLog(Request $req, $table=null){
-        return getLog($table.".json");
+        abort(501, 'readLog belum diimplementasi (getLog() tidak pernah didefinisikan)');
     }
 
     public function readTest(Request $req, $table=null){
@@ -1087,14 +1232,44 @@ class EditorController extends Controller
     }
 
     public function queries10rows(Request $req, $table=null){
-        $model = Ed::getBasic($table);
-        $columns = $model->columns;
-        $orderCol = in_array("id", $columns)?"id":$columns[0];
-        $rows = DB::table($model->getTable())->orderBy($orderCol, 'desc')->limit(10)->get()->toArray();
+        if( !$table ){
+            return response()->json(['message' => 'Table is required'], 400);
+        }
+
+        $meta = $this->resolveTableMeta($table, $req->boolean('fresh'));
+        if( !$meta || empty($meta['columns']) ){
+            return response()->json(['message' => "Table [$table] tidak ditemukan"], 404);
+        }
+
+        $fetchRows = function(array $m): array {
+            $cols = $m['columns'];
+            $orderCol = in_array("id", $cols, true) ? "id" : $cols[0];
+            return DB::table($m['table'])->orderBy($orderCol, 'desc')->limit(10)->get()->toArray();
+        };
+
+        try{
+            $rows = $fetchRows($meta);
+        }catch(QueryException $e){
+            if( !$meta['cached'] ){
+                return response()->json(['message' => $e->getMessage()], 422);
+            }
+            // cache basi (kolom/tabel berubah), baca ulang sekali
+            $meta = $this->resolveTableMeta($table, true);
+            if( !$meta || empty($meta['columns']) ){
+                return response()->json(['message' => "Table [$table] tidak ditemukan"], 404);
+            }
+            try{
+                $rows = $fetchRows($meta);
+            }catch(QueryException $retryErr){
+                return response()->json(['message' => $retryErr->getMessage()], 422);
+            }
+        }
+
+        $columns = $meta['columns'];
         if($req->has('json')){
             if(!$rows){
                 $fakeData = [];
-                foreach( $model->columns as $col){
+                foreach( $columns as $col){
                     $fakeData[ $col ]='(NULL)';
                 }
                 $rows = [$fakeData];
@@ -1110,7 +1285,7 @@ class EditorController extends Controller
         <thead class='bg-success text-white'><tr>{{HEADER}}</tr></thead><tbody>{{BODY}}</tbody><tfoot>{{FOOTER}}</tfoot></table></div>";
         $header = "";
         foreach($columns as $col){
-            $header.="<th class='font-bold'>$col</th>";
+            $header.="<th class='font-bold'>".e($col)."</th>";
         }
         $htmlData = str_replace("{{HEADER}}", $header, $htmlData);
 
@@ -1120,7 +1295,11 @@ class EditorController extends Controller
             $row = (array)$row;
             $tds = "";
             foreach($columns as $col){
-                $tds.="<td>{$row[$col]}</td>";
+                $val = $row[$col] ?? '';
+                if( is_array($val) || is_object($val) ){
+                    $val = json_encode($val);
+                }
+                $tds.="<td>".e((string)$val)."</td>";
             }
             $tbody.=(str_replace("{{tds}}", $tds, $tr));
         }
@@ -1156,7 +1335,7 @@ class EditorController extends Controller
                 $return  = null;
                 // $phpBin = 'php'.substr(phpversion(),0,3);
                 $phpBin = env('PHPBIN','php');
-                $testSuite = Api::isLumen()?'':'--testsuite=Feature';
+                $testSuite = '--testsuite=Feature';
                 exec("cd $basePath && $phpBin $fileExe $testSuite --filter=$className --testdox-text=$fileLog", $output, $return);
                 $fileLogRes = File::get($fileLog);;
             }catch(Exception $e){
@@ -1196,7 +1375,6 @@ class EditorController extends Controller
         Cache::forever( $cacheKey, $migrationLogs );
 
         Schema::disableForeignKeyConstraints();
-        File::delete(glob(base_path('database/migrations')."/*.*"));
         $dir = "projects";
         if($req->has('alter')){
             $dir = "alters";
@@ -1238,6 +1416,8 @@ class EditorController extends Controller
             }
 
             Cache::forget('migration-list');
+
+            $this->forgetTableMetaCache($table);
             Ed::devTrack( 'Migrate Down', $table );
             return "database migration ok, $table was downed successfully";
         }
@@ -1248,8 +1428,10 @@ class EditorController extends Controller
                 '--path' => $file,
                 '--force' => true,
             ]);
-            $this->createModels( $req, $table );
+            $this->createModels( $req, $table, false );
+            $this->ensureRefIndexes( $table );
             Cache::forget( 'migration-list' );
+            $this->forgetTableMetaCache($table);
         }catch(Exception $e){
             return response()->json(["error"=>$e->getMessage()], 422);
         }
@@ -1268,7 +1450,6 @@ class EditorController extends Controller
     public function deleteAll(Request $req, $table)
     {
         try{
-            File::delete(glob(base_path('database/migrations')."/*.*"));//g penting sih
             if(strpos($table,"_after_")!==false || strpos($table,"_before_")!==false){
                 $samaran = str_replace(['_after_','_before_'],["_timing_","_timing_"],$table);
                 $tableName = Ed::getBasic(explode("_timing_",$samaran)[0])->getTable();
@@ -1306,6 +1487,8 @@ class EditorController extends Controller
         }
         
         Cache::forget('migration-list');
+        
+        $this->forgetTableMetaCache($table);
         Ed::devTrack( 'Delete All Backend', $table );
         return response()->json("Model, Migrations, Table, Trigger terhapus semua");
     }
@@ -1320,7 +1503,7 @@ class EditorController extends Controller
     public function editTest(Request $req, $table=null)
     {
         $table = Str::camel(ucfirst($table));
-        $pathPrefix = Api::isLumen()?"tests/$table":"tests/Feature/$table";
+        $pathPrefix = "tests/Feature/$table";
         $path = base_path($pathPrefix."Test.php");
         File::put($path, $req->text);
         Ed::devTrack( 'Updating Testing', $table );
@@ -1466,7 +1649,7 @@ class EditorController extends Controller
         return response()->json("pembuatan file migration OK");
     }
 
-    public function getCoreFile(Request $req, string $filename = null ){
+    public function getCoreFile(Request $req, ?string $filename = null ){
         if( $filename ){
             $path = base_path("app/Cores/$filename.php");
             return File::get( $path );
@@ -1488,7 +1671,7 @@ class EditorController extends Controller
         return response()->json("core file was delete");
     }
 
-    public function getJsFile(Request $req, string $filename = null ){
+    public function getJsFile(Request $req, ?string $filename = null ){
         if( $filename ){
             $path = resource_path("js/projects/$filename.js");
             return File::get( $path );
@@ -1513,7 +1696,7 @@ class EditorController extends Controller
         return response()->json("js file was delete");
     }
 
-    public function getBladeFile(Request $req, string $filename = null ){
+    public function getBladeFile(Request $req, ?string $filename = null ){
         if( $filename ){
             $path = base_path("resources/views/projects/$filename.blade.php");
             return File::get( $path );
@@ -1548,14 +1731,24 @@ class EditorController extends Controller
     }
     public function uploadLengkapi(Request $request){
         $data = $request->data;
-        $dataArray = [];
+        $queryCache = []; // Caching query hasil (SELECT)
+        $bcryptCache = []; // Caching hasil hashing (bcrypt)
+        
+        $hasher = null;
+        
         foreach($data as $index => $dt){
             foreach($dt as $indexCol => $col){
                 if( strpos( strtolower($col),"select ")!==false ){
-                    $data[$index][$indexCol] = Api::getRawData( $col );
+                    if( !array_key_exists($col, $queryCache) ) {
+                        $queryCache[$col] = Api::getRawData( $col );
+                    }
+                    $data[$index][$indexCol] = $queryCache[$col];
                 }elseif( strpos( strtolower($col),"bcrypt::")!==false ){
-                    $hasher = app()->make('hash');
-                    $data[$index][$indexCol] = $hasher->make( str_replace(['bcrypt::'], [''], $col) );
+                    if( !array_key_exists($col, $bcryptCache) ) {
+                        if(!$hasher) $hasher = app()->make('hash');
+                        $bcryptCache[$col] = $hasher->make( str_replace(['bcrypt::'], [''], $col) );
+                    }
+                    $data[$index][$indexCol] = $bcryptCache[$col];
                 }
             }
         }
@@ -1793,5 +1986,32 @@ class EditorController extends Controller
     public function getGeneratedSchema(){
         $schema = Cache::get('generated-models-schema');
         return view("editor::db-visualizator", compact('schema'));
+    }
+
+    // Auto-index kolom child yang merefer parent (comment fk/src + FK fisik single-column), hanya jika belum ter-index.
+    private function ensureRefIndexes( $table )
+    {
+        $model = Ed::getBasic( $table );
+        $realTable = $model ? $model->getTable() : $table;
+        if( !Schema::hasTable( $realTable ) ) return; // view / trigger migration
+        try{
+            $cols = collect( Schema::getColumns( $realTable ) )
+                ->filter( function( $c ){
+                    $m = json_decode( $c['comment'] ?? '' );
+                    return is_object( $m ) && ( ( isset( $m->fk ) && $m->fk != "false" ) || !empty( $m->src ) );
+                })
+                ->pluck( 'name' )
+                ->merge( collect( Schema::getForeignKeys( $realTable ) )->pluck( 'columns' )->filter( fn( $c ) => count( $c ) === 1 )->flatten() )
+                ->unique()
+                // ponytail: hasIndex exact-match; composite (x_id, y) tidak terdeteksi -> bisa dobel index
+                ->reject( fn( $n ) => Schema::hasIndex( $realTable, [ $n ] ) )
+                ->values();
+            if( $cols->isEmpty() ) return;
+            Schema::table( $realTable, function( Blueprint $t ) use( $cols ){
+                foreach( $cols as $n ) $t->index( $n );
+            });
+        }catch( \Throwable $e ){
+            report( $e ); // gagal index jangan gagalkan migrate
+        }
     }
 }

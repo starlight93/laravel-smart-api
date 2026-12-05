@@ -27,7 +27,8 @@ class ProjectDestroyCommand extends Command
     public function handle()
     {
         if ( !$this->confirm('This will clean and destroy all your projects, continue?') ) {
-            return $this->info('Destroy Project Cancelled');
+            $this->info('Destroy Project Cancelled');
+            return;
         }
         umask(0000);
         $dirs = [
@@ -47,7 +48,7 @@ class ProjectDestroyCommand extends Command
                 }
             }
 
-            $testPaths = \Api::isLumen()?"tests/*.php":"tests/Feature/*.php";
+            $testPaths = "tests/Feature/*.php";
             $files = File::glob( base_path( $testPaths ) );
             foreach($files as $testFile){
                 if(Str::endsWith($testFile, "/TestCase.php")||

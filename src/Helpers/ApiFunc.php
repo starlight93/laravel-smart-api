@@ -30,7 +30,7 @@ class ApiFunc {
         $pairs = explode("&", !app()->request->isMethod('GET') ? file_get_contents("php://input") : (@$_SERVER['QUERY_STRING']??@$_SERVER['REQUEST_URI']));
         $data = (object)[];
         foreach ($pairs as $pair) {
-            $nv = explode("=", $pair);
+            $nv = explode("=", $pair, 2); // value boleh mengandung "=" (if_x=>=5)
             if(count($nv)<2) continue;
             $name = urldecode($nv[0]);
             $value = urldecode($nv[1]);
@@ -124,16 +124,16 @@ class ApiFunc {
         $allColumns = $fieldSelected;
         $kembar = [];
         $joined = [];
-        $enableJoin = self::req('join', true);
+        $defaultJoin = property_exists($model, 'alwaysJoin') ? $model->alwaysJoin : true;
         if( $isParent ){
-            $enableJoin = self::req('join', true);
+            $enableJoin = self::req('join', $defaultJoin);
         }else{
-            $enableJoin = self::req2("$className.join", true);
+            $enableJoin = self::req2("$className.join", $defaultJoin);
         }
         $enableJoin = is_bool($enableJoin) ? $enableJoin : (strtolower($enableJoin) === 'false' ? false : true);
+        [$enableJoin, $selectFields] = self::resolveJoinNeeds($enableJoin, $table, !@$params->caller);
         if( $enableJoin ){
             $unjoins = !@$params->caller && self::req('unjoin')?array_map(Fn($d)=>$d."_id",explode( ',', self::req('unjoin') ) ):[];
-            $selectFields = !@$params->caller && self::req('selectfield') ? array_map(Fn($d)=>explode(".",$d)[0],array_filter(explode( ',', self::req('selectfield') ),Fn($d)=>Str::contains($d,".") )):[];
 
             foreach( $model->joins as $join ){
                 $arrayJoins=explode("=",$join);
@@ -170,7 +170,7 @@ class ApiFunc {
                     $aliasParent = str_replace( $className."_", '', $parent);
                 }
 
-                if( $selectFields && !in_array( $aliasParent, $selectFields ) ){
+                if( $selectFields && !in_array( $aliasParent, $selectFields ) && !in_array( $parent, $selectFields ) ){
                     continue;
                 }
 
@@ -188,7 +188,7 @@ class ApiFunc {
                 }
                 
                 if($joinMax>0){
-                    _joinRecursiveAlias($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
+                    self::_joinRecursiveAlias($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
                 }
             }
         }
@@ -302,15 +302,6 @@ class ApiFunc {
         if( $isParent ){
             $givenScopes[] = 'filters';
             $givenScopes[] = 'directFilters';
-            
-            if( self::req('whereNull'))  $givenScopes[] = 'null';
-            if( self::req('orWhereNull'))  $givenScopes[] = 'orNull';
-            if( self::req('whereNotNull'))  $givenScopes[] = 'notNull';
-            if( self::req('orWhereNotNull'))  $givenScopes[] = 'orNotNull';
-        }
-        
-        if( self::req("query_name") && self::req('query_name')!=='null' && !app()->request->route('id')){
-            $givenScopes[] = 'queryParam';
         }
         
         if(  self::req("orin") && strpos( self::req("orin"),":")!==false ){
@@ -520,6 +511,27 @@ class ApiFunc {
         return $data;
     }
 
+    /**
+     * Join dipaksa aktif bila selectfield/searchfield menyebut kolom relasi (alias.kolom),
+     * dan join dibatasi ke alias yg disebut saja.
+     * @return array [bool $join, string[] $aliasYangDibutuhkan] (array kosong = semua join)
+     */
+    private static function resolveJoinNeeds( bool $join, string $table, bool $fromRequest ): array
+    {
+        if( !$fromRequest ) return [ $join, [] ];
+        $selectfield = (string) self::req('selectfield');
+        $searchfield = (string) self::req('searchfield');
+        $fields = array_filter( array_map('trim', explode(',', "$selectfield,$searchfield")), fn($d) => Str::contains($d, '.') );
+        $aliases = array_values( array_unique( array_map(function($d) use ($table){
+            $prefix = explode('.', $d)[0];
+            return $prefix === 'this' ? $table : $prefix;
+        }, $fields) ) );
+
+        // join aktif tanpa selectfield => perilaku lama (semua join), searchfield tidak membatasi
+        if( $join && $selectfield === '' ) return [ true, [] ];
+        return [ $join || (bool) $aliases, $aliases ];
+    }
+
     public static function getById($model, $params)
     {
         $table = $model->getTable();
@@ -558,7 +570,11 @@ class ApiFunc {
         // }
         $joined=[];
         $allColumns = $fieldSelected;
-        if( @$params->join ){
+        $defaultJoin = property_exists($model, 'alwaysJoin') ? $model->alwaysJoin : false;
+        $doJoin = @$params->join ?? self::req('join', $defaultJoin);
+        $doJoin = is_bool($doJoin) ? $doJoin : (strtolower($doJoin) === 'false' ? false : true);
+        [$doJoin, $selectFields] = self::resolveJoinNeeds($doJoin, $table, !@$params->caller);
+        if( $doJoin ){
             $kembar = [];
             foreach( $model->joins as $join ){
                 $arrayJoins=explode("=",$join);
@@ -572,59 +588,44 @@ class ApiFunc {
                     $fullParent = $parent;
                 }
     
-                $joined[]=$parent;
                 $onParent = $arrayJoins[0];
                 $onMe = $arrayJoins[1];
-                $parentClassString = "\Starlight93\LaravelSmartApi\GeneratedModels\\$parent";
-        
                 $meArr = explode( ".", $onMe );
-                $aliasParent = str_replace('_id', 's', end( $meArr ));
-    
+
+                // alias join disamakan dgn getData (dulu beda per api_version)
+                $aliasParent = str_replace('_id', env('SUFFIX_PARENT_TABLE',''), end( $meArr ));
+                if( $aliasParent==='id' ){
+                    $aliasParent = str_replace( $className."_", '', $parent);
+                }
+
+                if( $selectFields && !in_array( $aliasParent, $selectFields ) && !in_array( $parent, $selectFields ) ){
+                    continue;
+                }
+
+                $parentClassString = "\App\Models\CustomModels\\$parent";
+                if( !class_exists($parentClassString) ){
+                    $parentClassString = "\Starlight93\LaravelSmartApi\GeneratedModels\\$parent";
+                }
                 if( !class_exists($parentClassString) ){
                     continue;
                 }
-                
-                if( !isset($kembar[$parent]) ){
-                    $kembar[$parent] = 1;
-                }else{
-                    $kembar[$parent] = $kembar[$parent]+1;
-                }
-                $parentName = $fullParent;
-                if(self::req('api_version')!=2 && $kembar[$parent]>1){
-                    $parentName = "$fullParent AS ".$parent.(string)$kembar[$parent];
-                    $onParentArray=explode(".",$onParent);
-                    if( count( $onParentArray )>2 ){
-                        $onParent = $onParentArray[1].".".$onParentArray[2];
-                    }
-                    $onParent = str_replace($parent,$parent.(string)$kembar[$parent],$onParent);
-                }
-    
-                if(self::req('api_version')==2){
-                    $parentName = "$fullParent AS $aliasParent";
-                    $onParent = str_replace($fullParent,$aliasParent,$onParent);
-                    // trigger_error(json_encode([$parentName,$onParent,$onMe]));
-                }
-    
+
+                $joined[]=$parent;
+                $kembar[$parent] = ($kembar[$parent] ?? 0) + 1;
+                $parentName = "$fullParent AS $aliasParent";
+                $onParent = str_replace($fullParent,$aliasParent,$onParent);
+
                 $model = $model->leftJoin($parentName,$onParent,"=",$onMe);
                 $parentClass = new $parentClassString;
-                if(self::req('api_version') !=2 && $kembar[$parent]>1){
-                    $parentName = $parent.(string)$kembar[$parent];
-                }
-                foreach($parentClass->columns as $column){
-                    if( self::req('api_version')==2 ){
-                        $colTemp = "$aliasParent.$column AS ".'"'.$aliasParent.".".$column.'"';
-                    }else{
-                        $colTemp = "$parentName.$column AS ".'"'.$parentName.".".$column.'"';
-                    }
+                $parentClass->asParent = true;
+                foreach($parentClass->getColumns() as $column){
+                    $colTemp = Str::contains(strtolower($column), ' as ') ? $column : "$aliasParent.$column AS ".'"'.$aliasParent.".".$column.'"';
                     $fieldSelected[]= $colTemp;
                     $allColumns[]   = "$parentName.$column";
                 }
-            }
-            if($joinMax>0){
-                if(self::req('api_version')==2){
-                    _joinRecursiveAlias($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
-                }else{
-                    _joinRecursive($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
+
+                if($joinMax>0){
+                    self::_joinRecursiveAlias($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
                 }
             }
         }
@@ -827,7 +828,7 @@ class ApiFunc {
             }
             
             if($joinMax>1){
-                _joinRecursiveAlias($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
+                self::_joinRecursiveAlias($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
             }
         }
         
@@ -889,7 +890,7 @@ class ApiFunc {
                 $allColumns[]   = "$parentName.$column";
             }
             if($joinMax>1){
-                _joinRecursive($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
+                self::_joinRecursive($joinMax,$kembar,$fieldSelected,$allColumns,$joined,$model,$parent,$params);
             }
         }
         
@@ -978,9 +979,96 @@ class ApiFunc {
         return class_exists( $string )?new $string:null;
     }
 
-    public static function isLumen() :bool
+    /** jwt | sanctum | passport */
+    public static function authDriver() :string
     {
-        return !(app() instanceof \Illuminate\Foundation\Application);
+        return strtolower( config('api.auth.driver', 'jwt') ?: 'jwt' );
+    }
+
+    /** Nama guard yang dipakai package; kosong di config = turunkan dari driver. */
+    public static function authGuard() :string
+    {
+        if( ($guard = config('api.auth.guard')) ) return $guard;
+        return self::authDriver() === 'sanctum' ? 'sanctum' : 'api';
+    }
+
+    /** Guard instance package (pengganti pemanggilan auth() telanjang). */
+    public static function guard()
+    {
+        return auth()->guard( self::authGuard() );
+    }
+
+    /** Timpa config auth host? Default: hanya saat driver jwt. */
+    public static function overridesAuthConfig() :bool
+    {
+        $flag = config('api.auth.override_config');
+        if( $flag === null || $flag === '' ) return self::authDriver() === 'jwt';
+        return filter_var($flag, FILTER_VALIDATE_BOOLEAN);
+    }
+
+    /**
+     * Verifikasi credentials lewat user provider guard aktif, lalu terbitkan token
+     * sesuai driver. Return [token, user] atau null bila gagal.
+     *
+     * ponytail: sanctum/passport pakai createToken() tanpa scope/ability.
+     * Butuh scope per-token? kirim lewat provider aplikasi (API_PROVIDER).
+     */
+    public static function issueToken(array $credentials) :?array
+    {
+        $driver = self::authDriver();
+
+        if( $driver === 'jwt' ){
+            $guard = self::guard();
+            if( !($token = $guard->attempt($credentials)) ) return null;
+            return [$token, $guard->user()];
+        }
+
+        $providerName = config('auth.guards.'.self::authGuard().'.provider') ?: config('auth.defaults.provider', 'users');
+        $provider     = \Illuminate\Support\Facades\Auth::createUserProvider($providerName);
+        if( !$provider ) return null;
+
+        $user = $provider->retrieveByCredentials($credentials);
+        if( !$user || !$provider->validateCredentials($user, $credentials) ) return null;
+
+        if( !method_exists($user, 'createToken') ){
+            throw new \RuntimeException(
+                'Model '.get_class($user).' harus memakai trait HasApiTokens untuk driver '.$driver.'.'
+            );
+        }
+
+        $token = $user->createToken( config('api.auth.token_name', 'api') );
+
+        return [ $driver === 'sanctum' ? $token->plainTextToken : $token->accessToken, $user ];
+    }
+
+    /** Cabut token aktif sesuai driver. */
+    public static function revokeToken() :void
+    {
+        $guard = self::guard();
+
+        if( self::authDriver() === 'jwt' ){
+            $guard->logout(true);
+            return;
+        }
+
+        $user = $guard->user();
+        if( !$user ) return;
+
+        if( method_exists($user, 'currentAccessToken') && ($token = $user->currentAccessToken()) ){
+            method_exists($token, 'revoke') ? $token->revoke() : $token->delete();
+        }elseif( method_exists($user, 'token') && ($token = $user->token()) ){
+            $token->revoke();
+        }
+    }
+
+    /** TTL token dalam menit (null bila driver tidak punya konsep TTL). */
+    public static function tokenTtlMinutes()
+    {
+        return match( self::authDriver() ){
+            'jwt'     => config('jwt.ttl'),
+            'sanctum' => config('sanctum.expiration'),
+            default   => null,
+        };
     }
 
     

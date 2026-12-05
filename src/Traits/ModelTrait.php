@@ -4,10 +4,7 @@ namespace Starlight93\LaravelSmartApi\Traits;
 
 use Starlight93\LaravelSmartApi\Helpers\Cryptor;
 use Starlight93\LaravelSmartApi\Casts\Upload;
-use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
-use Illuminate\Support\Facades\Validator;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Cache;
 use DateTimeInterface;
 use Carbon\Carbon;
@@ -18,6 +15,7 @@ trait ModelTrait {
     /**
      * Additional function
      */
+    public $enablePatchColumns    = [];
     public $fileColumns    = [];
     public $autoValidator  = true;
     public $useEncryption  = false;
@@ -28,8 +26,10 @@ trait ModelTrait {
     public $excepts         = [];
     public $createAdditionalData = []; // example: 'field'=>'auth:id'
     public $updateAdditionalData = [];
-    public $truncatable = true;
-    public $generateRoute = true;
+    public $truncatable = false;
+    // default join saat request tidak kirim `join`; selectfield/searchfield relasi tetap auto-join
+    public $alwaysJoin = false;
+    protected $publishAsResource = true; // false di CustomModel = sembunyikan dari /docs/api
 
     /**
      * Menyesuaikan sesuai timezone saat casts date
@@ -61,7 +61,6 @@ trait ModelTrait {
     public function scopeSearch( $query, $allColumns )
     {
         $string  = trim(strtolower(Api::req('search')));
-        $string = str_replace( [ '\\','(',')', "'" ],[ "\'", '\\\\','\(','\)' ], $string);
         $table = $this->getTable();
         $searchfield = Api::req('searchfield');
         $additionalString = Api::getDriver()=="pgsql"?"::text":"";
@@ -77,11 +76,14 @@ trait ModelTrait {
                 if($searchfield){
                     $searchfieldArray = explode(",", strtolower($searchfield) );
                     foreach($searchfieldArray as $fieldSearching){
+                        // searchfield masuk raw SQL, jadi hanya nama kolom yg boleh
+                        $fieldSearching = trim($fieldSearching);
+                        if( !preg_match('/^[a-z0-9_.]+$/', $fieldSearching) ) continue;
                         if($isAutoPrefix && strpos($fieldSearching,".")===false){
                             $fieldSearching = "this.$fieldSearching";
                         }
                         $fieldSearching = str_replace( "this.","$table.", $fieldSearching );
-                        $query->orWhereRaw( "LOWER($fieldSearching$additionalString) LIKE '%$string%'");
+                        $query->orWhereRaw( "LOWER($fieldSearching$additionalString) LIKE ?", ["%$string%"] );
                     }
                 }else{
                     foreach($allColumns as $column){
@@ -97,7 +99,7 @@ trait ModelTrait {
                         if( $keyAliased ){
                             $kolomFixed = $keyAliased;
                         }
-                        $query->orWhereRaw("LOWER($kolomFixed) LIKE '%$string%'");
+                        $query->orWhereRaw("LOWER($kolomFixed) LIKE ?", ["%$string%"]);
                     }
                 }
         });
@@ -110,13 +112,14 @@ trait ModelTrait {
     {
         if( trim(explode(":", Api::req("orin"))[1]) == '' ) return;
         $table = $this->getTable();
-        $columnIn = explode(":", Api::req("orin"))[0];
-        $idsIn = explode(",", explode(":", Api::req("orin"))[1]);
-        $query->orWhereRaw( str_replace("this.","$table.", $columnIn)." IN (".implode(',',$idsIn).")" );
+        $columnIn = trim(explode(":", Api::req("orin"))[0]);
+        if( !preg_match('/^[a-zA-Z0-9_.]+$/', $columnIn) ) return;
+        $idsIn = array_map(fn($id) => trim($id, " '\""), explode(",", explode(":", Api::req("orin"))[1]));
+        $query->orWhereRaw( str_replace("this.","$table.", $columnIn)." IN (".implode(',', array_fill(0, count($idsIn), '?')).")", $idsIn );
     }
 
-        private function getDataType($col){
-            $columns = $this->columnsFull;
+        private function getDataType($col, $model = null){
+            $columns = ($model ?? $this)->columnsFull;
             foreach($columns as $column){
                 $column = explode(":", $column);
                 if($column[0]==$col){
@@ -140,11 +143,15 @@ trait ModelTrait {
         if( method_exists( $this, 'aliases') ){
             $aliases = $this->aliases();
         }
-        $model = $this;
         $additionalString = Api::getDriver()=="pgsql"?"::text":"";
-        $operator = $filteredCols['filter_operator'] ?? (Api::getDriver()=="pgsql"?"~*":'LIKE');
-        $query->where(function($q) use($filteredCols, $model, $additionalString, $operator, $aliases){
-            $table = $model->getTable();
+        $defaultOperator = Api::getDriver()=="pgsql"?"~*":'LIKE';
+        $operator = $filteredCols['filter_operator'] ?? $defaultOperator;
+        // operator masuk raw SQL
+        if( !in_array(strtolower(trim($operator)), ['like','ilike','not like','not ilike','~*','~','!~*','!~','=','!=','<>','>','>=','<','<='], true) ){
+            $operator = $defaultOperator;
+        }
+        $query->where(function($q) use($filteredCols, $additionalString, $operator, $aliases){
+            $table = $this->getTable();
             foreach( $filteredCols as $key => $val){
                 if( $key == 'filter_operator' ) continue;
 
@@ -152,15 +159,17 @@ trait ModelTrait {
                 $keyAliased = array_search( $column,$aliases ) ;
                 if( $keyAliased ){
                     $column = $keyAliased;
+                }elseif( !preg_match('/^[a-zA-Z0-9_.]+$/', $column) ){
+                    continue;
                 }
 
                 if( !Str::contains($column, '.') ){
                     $dataType = $this->getDataType($column);
-                    $column = in_array($column, $model->columns)?"this.$column":$column;
+                    $column = in_array($column, $this->columns)?"this.$column":$column;
                 }else{
                     $colArr = explode(".", $column);
-                    if($model=Api::getBasic( $colArr[0])){
-                        $dataType = $this->getDataType( $colArr[1] );
+                    if($basic=Api::getBasic( $colArr[0])){
+                        $dataType = $this->getDataType( $colArr[1], $basic );
                     }else{
                         $dataType = 'text';
                     }
@@ -180,114 +189,81 @@ trait ModelTrait {
                     $val = "%$val%";
                 }
                 $val = trim(strtolower($val));
-                $val = str_replace( [ '\\','(',')', "'" ],[ "\'",'\\\\','\(','\)' ], $val);
+                // escape kurung hanya utk regex/LIKE, operator pembanding pakai nilai apa adanya
+                if( !in_array(trim($operator), ['=','!=','<>','>','>=','<','<='], true) ){
+                    $val = str_replace( [ '\\','(',')' ],[ '\\\\','\(','\)' ], $val);
+                }
                 $q->whereRaw( "LOWER($column$additionalString) $operator (?)", [strtolower($val)] );
             }
         });
     }
 
-        /**
+    /**
      *  @param object
+     */
+    /**
+     * if_{kolom}=<op> <nilai> (port dari ETL universal). Tanpa op = equal.
+     * op: = != <> > >= < <= ~* | like/ilike/not like/not ilike (tanpa % => contains)
+     *     start/not start (prefix) | in/not in (koma) | between a,b (a~b; d/m/Y dikonversi) | is null / is not null
+     * in_{kolom}=a,b,c => whereIn.
      */
     public function scopeDirectFilters( $query )
     {
         if( !app()->request->isMethod('GET') ) return;
-        $operators = ["is not ", "=", "<> ", "!= ", "> ", ">= ", "< ", "is ", "<=", "not in ", "in ", "like ", "ilike ", "~*", 'between '];
-        $filteredCols = (array)Api::req2('if_%');
-        if(!$filteredCols)  return;
+        $ifs = array_filter( (array)Api::req2('if_%'), fn($v) => trim((string)$v) !== '' );
+        $ins = array_filter( (array)Api::req2('in_%'), fn($v) => trim((string)$v) !== '' );
+        if( !$ifs && !$ins ) return;
         $table = $this->getTable();
-        $model = $this;
+        $isPg = Api::getDriver() == 'pgsql';
+        $col = function( $key, $prefix ) use( $table ){
+            $column = Str::replaceFirst( $prefix, '', $key );
+            if( !Str::contains($column, '.') && in_array($column, $this->columns) ) $column = "this.$column";
+            return str_replace( "this.", "$table.", $column );
+        };
 
-        $query->where(function($q) use($filteredCols, $table, $operators, $model){
-            foreach( $filteredCols as $key => $val){
-                $column = Str::replaceFirst("if_", "", $key);//str_replace("if_", "", $key);
-
-                if( !Str::contains($column, '.') ){
-                    $column = in_array($column, $model->columns)?"this.$column":$column;
+        $query->where(function($q) use($ifs, $ins, $col, $isPg){
+            foreach( $ifs as $key => $val ){
+                $column = $col( $key, 'if_' );
+                $val = trim( $val );
+                if( preg_match('/^is\s+(not\s+)?null$/i', $val, $m) ){
+                    empty($m[1]) ? $q->whereNull($column) : $q->whereNotNull($column);
+                    continue;
                 }
-
-                $column = str_replace("this.", "$table.", $column);
-                $fixedOperator = '=';
-                $valLower = strtolower($val);
-
-                foreach($operators as $operator){
-                    if(Str::startsWith($valLower, $operator )){
-                        $fixedOperator = trim(explode(' ', $valLower, 2 )[0]);
-                        $val = Str::replaceFirst($fixedOperator,'', $val);// str_ireplace($fixedOperator,'', $val);
-                        $val = trim($val);
+                $op = '=';
+                if( preg_match('/^(>=|<=|<>|!=|=|>|<|~\*)\s*(.*)$/s', $val, $m)
+                    || preg_match('/^(not\s+ilike|not\s+like|ilike|like|not\s+start|start|not\s+in|in|between)\s+(.*)$/is', $val, $m) ){
+                    $op = strtolower( preg_replace('/\s+/', ' ', $m[1]) );
+                    $val = trim( $m[2] );
+                }
+                if( $val === '' ) continue;
+                switch( $op ){
+                    case 'start': case 'not start':
+                        $val = "$val%";
+                        $op = $op == 'start' ? 'ilike' : 'not ilike'; // case-insensitive spt ETL
+                    case 'like': case 'not like': case 'ilike': case 'not ilike':
+                        if( !Str::contains($val, '%') ) $val = "%$val%";
+                        if( Str::contains($op, 'ilike') ){
+                            $q->whereRaw( "LOWER($column".($isPg?'::text':'').") ".(Str::startsWith($op,'not')?'NOT ':'')."LIKE ?", [Str::lower($val)] );
+                        }else{
+                            $q->where( $column, $op, $val );
+                        }
                         break;
-                    }
-                }
-
-                $val = str_replace( [ '\\','(',')', "'" ],[ "\'",'\\\\','\(','\)' ], $val);
-                if(in_array( Str::lower($fixedOperator), ['between','in', 'not in']) ){
-                    $valArr = Str::contains($val, ',') ? explode(",", $val) : explode("~", $val);
-                    if( Str::lower($fixedOperator)=='between' && Str::contains($valArr[0], '/') ){
-                        $valArr = array_map(function($dt){
-                            return Carbon::createFromFormat(env("FORMAT_DATE_FRONTEND","d/m/Y"), $dt)->format('Y-m-d');
-                        }, $valArr);
-                    }
-                    $fixedOperator = str_replace(' ', '', "where$fixedOperator");
-                    $q->$fixedOperator( $column, $valArr );
-                }else{
-                    $q->where( $column, $fixedOperator, $val );
+                    case 'in': case 'not in':
+                        $q->{ $op == 'in' ? 'whereIn' : 'whereNotIn' }( $column, explode(',', $val) );
+                        break;
+                    case 'between':
+                        $arr = array_map( 'trim', explode( Str::contains($val, ',') ? ',' : '~', $val, 2 ) );
+                        if( Str::contains($arr[0], '/') ){
+                            $arr = array_map( fn($dt) => Carbon::createFromFormat(env("FORMAT_DATE_FRONTEND","d/m/Y"), $dt)->format('Y-m-d'), $arr );
+                        }
+                        $q->whereBetween( $column, $arr );
+                        break;
+                    default:
+                        $q->where( $column, $op, $val );
                 }
             }
-        });
-    }
-
-    /**
-     *  @param object
-     */
-    public function scopeOrNull( $query )
-    {
-        $table = $this->getTable();
-        $columnsArr = explode(',', str_replace("this.", "$table.", Api::req('orWhereNull')));
-        $query->orWhere(function($q)use($columnsArr){
-            foreach( $columnsArr as $col ){
-                $q->orWhereNull($col);
-            }
-        });
-    }
-
-    /**
-     *  @param object
-     */
-    public function scopeNull( $query )
-    {
-        $table = $this->getTable();
-        $columnsArr = explode(',', str_replace("this.", "$table.", Api::req('whereNull')));
-        $query->where(function($q)use($columnsArr){
-            foreach( $columnsArr as $col ){
-                $q->whereNull($col);
-            }
-        });
-    }
-
-    /**
-     *  @param object
-     */
-    public function scopeOrNotNull( $query )
-    {
-        $table = $this->getTable();
-        $columnsArr = explode(',', str_replace("this.", "$table.", Api::req('orWhereNotNull')));
-        $query->orWhere(function($q)use($columnsArr){
-            foreach( $columnsArr as $col ){
-                $q->orWhereNotNull($col);
-            }
-        });
-    }
-
-    /**
-     *  @param object
-     */
-    public function scopeNotNull( $query )
-    {
-        $table = $this->getTable();
-        $columnsArr = explode(',', str_replace("this.", "$table.", Api::req('whereNotNull')));
-        $query->where(function($q)use($columnsArr){
-            foreach( $columnsArr as $col ){
-                $q->whereNotNull($col);
+            foreach( $ins as $key => $val ){
+                $q->whereIn( $col( $key, 'in_' ), array_map('trim', explode(',', $val)) );
             }
         });
     }
@@ -304,58 +280,6 @@ trait ModelTrait {
         $query->whereNotIn(str_replace("this.","$table.", $columnNotIn), $idNotIn );
     }
 
-    /**
-     *  @param object
-     */
-    public function scopeQueryParam( $query )
-    {
-        $table = $this->getTable();
-        $queryNames = Api::req("query_name");
-
-        $query->where(function($q)use($table, $queryNames){
-            foreach(explode( ',', $queryNames ) as $queryName){
-                if( !$queryName ) continue;
-                $rawWhere = DB::table("default_params")
-                    ->select("prepared_query","params")
-                    ->where("name",$queryName)->first();
-                
-                if(!$rawWhere){
-                    trigger_error(json_encode(["errors"=>"query_name ".Api::req('query_name')." does not exist"]));
-                }
-
-                $whereStr = $rawWhere->prepared_query;
-                if( !empty($rawWhere->params) ){
-                    $paramsArr = explode(",", $rawWhere->params);
-                    $backendParams = [];
-                    $frontendParams = [];
-                    $frontendParamSent = (array) Api::req();
-                    foreach($paramsArr as $param){
-                        if( strpos($param,"backend_")===false ){
-                            if(!in_array($param, array_keys($frontendParamSent)) ) {
-                                $frontendParamSent[$param] = \PDO::PARAM_NULL;
-                                abort(422, json_encode([
-                                    "errors"=>"parameter $param does not exist",
-                                    "message"=>"parameter $param does not exist"
-                                ]));
-                            }
-                            $frontendParams[] = $param;
-                        }else{
-                            $backendParams[] = $param;
-                        }
-                    }
-
-                    $acceptedParams = Arr::only( $frontendParamSent, $frontendParams );
-                    if( config( $queryName ) ){
-                        $acceptedParams = array_merge( $acceptedParams, config( $queryName ) );
-                    }
-                    
-                    $q->whereRaw(str_replace("this.","$table.", $whereStr ), $acceptedParams );
-                }else{
-                    $q->whereRaw(str_replace("this.","$table.",$whereStr ) );
-                }
-            }
-        });
-    }
     /**
      * for frontend usage, checking auth before request data
      */
@@ -389,6 +313,18 @@ trait ModelTrait {
 
     public function updateValidator(){
         return [];
+    }
+
+    // hook: ubah/tambah/hapus rules default (auto + createValidator) sebelum validasi create
+    public function createRules(array $defaultRules): array
+    {
+        return $defaultRules;
+    }
+
+    // hook: sama seperti createRules, untuk update
+    public function updateRules(array $defaultRules): array
+    {
+        return $defaultRules;
     }
 
     public function customFind($p){
@@ -597,82 +533,57 @@ trait ModelTrait {
 
     protected static function booted()
     {
-        parent::boot();
-        static::creating(function ( $model ) {
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onCreating') ) $custom->onCreating($model);
-        });
+        foreach (['creating', 'created', 'saving', 'saved', 'updating', 'updated', 'deleting', 'deleted'] as $event) {
+            static::$event(fn ($model) => static::callCustomHook($model, $event));
+        }
 
-        self::created(function( $model ){
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onCreated') ) $custom->onCreated($model);
-        });
-
-        self::saving(function( $model ){
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onSaving') ) $custom->onSaving($model);
-        });
-
-        self::saved(function( $model ){
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onSaved') ) $custom->onSaved($model);
-        });
-
-        self::updating(function( $model ){
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onUpdating') ) $custom->onUpdating($model);
-        });
-
-        self::updated(function( $model ){
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onUpdated') ) $custom->onUpdated($model);
-        });
-
-        self::deleting(function( $model ){
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onDeleting') ) $custom->onDeleting($model);
-        });
-
-        self::deleted(function( $model ){
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onDeleted') ) $custom->onDeleted($model);
-        });
-
-        self::retrieved(function( $model){
-            $custom = Api::getCustom( Api::getTableOnly( $model->getTable() ) );
-            if( method_exists($custom, 'onRetrieved') ) $custom->onRetrieved($model);
-            if($custom->useEncryption){
-                foreach ($model->toArray() as $key => $val) {
-                    if (Str::endsWith($key, '_id') ) {
-                        $model[$key] = $model->encrypt( $val );
-                    } else if (strpos($key, '.') > -1) {
-                        $exp = explode('.', $key);
-                        if (Str::endsWith($exp[count($exp) - 1], '_id') && is_numeric($val)) {
-                            $model[$key] = $model->encrypt($val);
-                        } else if (Str::is('id', $exp[count($exp) - 1]) && is_numeric($val)) {
-                            $model[$key] = $model->encrypt($val);
-                        }
+        static::retrieved(function ($model) {
+            $custom = static::callCustomHook($model, 'retrieved');
+            if (!$custom?->useEncryption) return;
+            foreach ($model->toArray() as $key => $val) {
+                if ($val === null) continue; // encrypt() tidak terima null
+                if (Str::endsWith($key, '_id')) {
+                    $model[$key] = $model->encrypt($val);
+                } else if (strpos($key, '.') > -1) {
+                    $exp = explode('.', $key);
+                    $last = $exp[count($exp) - 1];
+                    if ((Str::endsWith($last, '_id') || $last === 'id') && is_numeric($val)) {
+                        $model[$key] = $model->encrypt($val);
                     }
                 }
             }
-        });        
+        });
+    }
+
+    // tabel tanpa CustomModel => getCustom() null, jangan sampai event model ikut error
+    private static function callCustomHook($model, string $event): ?object
+    {
+        $custom = Api::getCustom(Api::getTableOnly($model->getTable()));
+        $method = 'on' . ucfirst($event);
+        if ($custom && method_exists($custom, $method)) $custom->$method($model);
+        return $custom;
     }
 
     protected $allowedParams = [
         'order_by','order_type', 'order_by_raw',
         'search', 'searchfield', 'paginate',
         'page', 'join','group_by', 'simplest', 'single',
-        'notin', 'query_name', 'api_version', 'transform',
-        'filter_operator'
+        'notin', 'api_version', 'transform',
+        'filter_operator', 'filter', 'if', 'in', 'unjoin' // filter/if/in = prefix filter_/if_/in_ (katalog docs)
     ];
 
-    public $allowedDangerousParams = [
-        'where', 'selectfield', // 'addselect', 'addjoin'
+    // protected: CustomModel boleh redeclare protected/public tanpa fatal error visibility
+    protected $allowedDangerousParams = [
+        /*'where',*/ 'selectfield', // 'addselect', 'addjoin'
     ];
     
+    public function allowedQueryParams(): array
+    {
+        return array_merge( (array)$this->allowedParams, (array)$this->allowedDangerousParams );
+    }
+
     public function isParamAllowed( string $param )
     {
-        $finalParams = array_merge( $this->allowedParams, $this->allowedDangerousParams );
-        return in_array( Str::lower($param), $finalParams );
+        return in_array( Str::lower($param), array_map( 'strtolower', $this->allowedQueryParams() ) );
     }
 }

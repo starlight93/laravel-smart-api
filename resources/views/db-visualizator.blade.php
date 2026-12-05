@@ -658,8 +658,9 @@ function jsonGet(json){
       });
   }
 
-  const schemaArr = @json($schema);
+  const schemaArr = @json($schema ?? []);
   jsonGet(schemaArr)
+  if (!schemaArr.length) document.getElementById("list").innerHTML = "<p style=\"padding:8px\">Schema kosong: cache <code>generated-models-schema</code> belum ada. Jalankan Generate Models (POST /editor/models) dulu.</p>";
 
 </script>
   

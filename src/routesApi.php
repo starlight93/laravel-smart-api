@@ -9,12 +9,16 @@ use Carbon\Carbon;
 Route::post('/login', "UserController@login");
 
 Route::group([
-        'middleware' => [\Starlight93\LaravelSmartApi\Http\Middleware\SocialiteMiddleware::class],
+        'middleware' => [\Starlight93\LaravelSmartApi\Http\Middleware\AuthenticateApi::class],
     ], function () {
         Route::get('/logout', "UserController@logout");
         Route::get('/user', "UserController@user");
         Route::post('/unlock-screen', "UserController@unlockScreen");
         Route::post('/change-password', "UserController@changePassword");
+        // batch GET: ?users[paginate]=5&products= -> {data:{users,products}, batch_log:{...}}; harus sebelum /{modelname}
+        if( ($apiPrefix = trim((string) config('api.route_prefix'), '/')) !== '' ){
+            Route::get("/$apiPrefix/_batch", "BatchController@handle");
+        }
         Route::post('/upload', function(Request $req){
             if( !$req->hasFile('file') ) abort(422, '`file` payload must exist');
             $userId = auth()->check()? auth()->id():0;

@@ -2,7 +2,6 @@
 
 namespace Starlight93\LaravelSmartApi;
 use Illuminate\Support\ServiceProvider;
-use Starlight93\LaravelSmartApi\Helpers\ApiFunc as Api;
 
 class EditorServiceProvider extends ServiceProvider{
     /**
@@ -12,6 +11,7 @@ class EditorServiceProvider extends ServiceProvider{
      */
     public function boot()
     {
+        $this->publishes([__DIR__.'/../config/project.php' => config_path('project.php')], 'smart-api-config');
         $this->overrideConfigs();
         $this->registerRoutes();
         $this->registerCommands();
@@ -26,13 +26,9 @@ class EditorServiceProvider extends ServiceProvider{
      */
     public function register()
     {
-        if( Api::isLumen() ){
-            $this->app->withFacades();
-            $this->app->withEloquent();
-            $this->app->register(\KitLoong\MigrationsGenerator\MigrationsGeneratorServiceProvider::class);
-        }
         $this->mergeConfigFrom(__DIR__.'/../config/editor.php', 'editor');
-        if( class_exists(\MigrationsGenerator\MigrationsGeneratorServiceProvider::class) ){
+        $this->mergeConfigFrom(__DIR__.'/../config/project.php', 'project');
+        if( class_exists('MigrationsGenerator\MigrationsGeneratorServiceProvider') ){
             $this->app->register(\MigrationsGenerator\MigrationsGeneratorServiceProvider::class);
         }
     }
@@ -67,6 +63,15 @@ class EditorServiceProvider extends ServiceProvider{
             require __DIR__.'/routesEditor.php';
         });
         
+        // MCP editor: auth cukup token developer (Bearer), tanpa EDITOR_PASSWORD
+        $this->app->router->group([
+            'namespace' => $namespace,
+            'prefix' => 'laradev',
+            'middleware' => \Starlight93\LaravelSmartApi\Http\Middleware\McpMiddleware::class
+        ], function () {
+            $this->app->router->match(['GET', 'POST', 'DELETE'], '/mcp', 'McpController@handle');
+        });
+
         $this->app->router->group([
             'namespace' => $namespace,
             'prefix' => 'docs'
@@ -87,9 +92,9 @@ class EditorServiceProvider extends ServiceProvider{
     }
 
     protected function overrideConfigs(){
-        $defaultCorsPaths = config("colrs.paths");
+        $defaultCorsPaths = config("cors.paths", []);
         $defaultCorsPaths[] = "*/*";
-        config(["cors.paths"=> $defaultCorsPaths ]);
+        config(["cors.paths"=> array_values(array_unique($defaultCorsPaths)) ]);
 
         // override default migrator config
         config(["migrations-generator.migration_target_path" => base_path('database/migrations/projects') ]);
